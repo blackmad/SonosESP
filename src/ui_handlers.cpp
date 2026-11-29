@@ -10,6 +10,7 @@
 #include "config.h"
 #include "ui_theme.h"
 #include "lyrics.h"
+#include "nts.h"
 #include "position_estimate.h"
 #include "clock_screen.h"
 #include <esp_task_wdt.h>
@@ -2244,6 +2245,13 @@ static void updateAlbumArtRequest(SonosDevice* d) {
         xSemaphoreGive(sonos.getDeviceMutex());
     } else {
         return;  // polling is mid-write; skip this UI tick (retries in ~200ms)
+    }
+
+    // NTS 1/2: the show's picture stands in as the "song" art. It changes when
+    // the show does, which the artChanged test below picks up like any new art.
+    if (d->isRadioStation) {
+        NtsNowPlaying nts_now;
+        if (ntsSnapshot(&nts_now) && nts_now.artUrl[0]) s_albumArtURL = nts_now.artUrl;
     }
 
     // Extract source prefix to detect actual source changes (not just track changes)

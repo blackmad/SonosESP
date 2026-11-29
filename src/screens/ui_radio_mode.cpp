@@ -11,6 +11,7 @@
 
 #include "ui_common.h"
 #include "ui_theme.h"   // the labels' geometry belongs to the active theme (#177)
+#include "nts.h"        // NTS 1/2 show info, fetched by the polling task
 
 // Track if we're currently in radio mode
 static bool is_radio_mode = false;
@@ -24,6 +25,19 @@ static bool is_radio_mode = false;
 // is still radio the next tick re-applies the hiding, and if it is not, the
 // setter simply no-ops.
 void radioModeForget(void) { is_radio_mode = false; }
+
+// Both no-ops when nothing changes: this runs every UI tick, and re-setting a
+// scrolling label's text restarts its scroll from the beginning.
+static void setTextIfChanged(lv_obj_t* lbl, const char* txt) {
+    if (!lbl || !txt) return;
+    const char* cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, txt) == 0) return;
+    lv_label_set_text(lbl, txt);
+}
+static void setHiddenIfChanged(lv_obj_t* obj, bool hidden) {
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) == hidden) return;
+    lv_obj_set_hidden(obj, hidden);
+}
 
 // Adapt UI for radio mode - hide/show appropriate controls
 void setRadioMode(bool enable) {
@@ -167,6 +181,32 @@ void updateRadioModeUI() {
     } else {
         displayArtist = "Live Radio";
     }
+
+    // NTS 1/2: the stream only names the station, so show what is on air.
+    // Title = the episode, second line = "NTS 1 · London", and the NEXT shelf
+    // (unused on radio) becomes an ON AIR card: time slot, tags, description.
+    static NtsNowPlaying nts_now;   // static: ~1KB, keep it off the UI stack
+    const bool nts = ntsSnapshot(&nts_now);
+    if (nts) {
+        displayTitle = nts_now.title;
+        char sub[80];
+        if (nts_now.location[0])
+            snprintf(sub, sizeof(sub), "NTS %u · %s", (unsigned)nts_now.channel, nts_now.location);
+        else
+            snprintf(sub, sizeof(sub), "NTS %u", (unsigned)nts_now.channel);
+        displayArtist = sub;
+
+        char head[48];
+        if (nts_now.slot[0]) snprintf(head, sizeof(head), "ON AIR  %s", nts_now.slot);
+        else                 strlcpy(head, "ON AIR", sizeof(head));
+        setTextIfChanged(lbl_next_header, head);
+        setTextIfChanged(lbl_next_title,  nts_now.tags[0] ? nts_now.tags : nts_now.location);
+        setTextIfChanged(lbl_next_artist, nts_now.description);
+    }
+    // Every tick, not latched: a theme rebuild hands us fresh widgets.
+    setHiddenIfChanged(lbl_next_header, !nts);
+    setHiddenIfChanged(lbl_next_title,  !nts);
+    setHiddenIfChanged(lbl_next_artist, !nts || !nts_now.description[0]);
 
     // Update UI labels
     static String last_displayed_title = "";

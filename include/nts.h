@@ -1,0 +1,41 @@
+/**
+ * NTS Radio now-playing
+ *
+ * When the speaker is tuned to NTS 1 or NTS 2, the stream metadata Sonos
+ * reports is just the station. NTS publishes what is actually on air through
+ * its (unofficial, unauthenticated) web API at https://www.nts.live/api/v2/live:
+ * the episode title, where it broadcasts from, its genre/mood tags, the
+ * episode description, the time slot and the artwork. The API has no separate
+ * DJ field: hosts and guests are part of the title ("Show w/ Someone"). This module
+ * fetches that and hands it to the radio UI and the album-art request.
+ *
+ * Detection is in include/nts_parse.h (host-tested): the stream URI
+ * (stream-relay-geo.ntslive.net/stream[2]) or a station name like "NTS 1".
+ *
+ * Threading: ntsPollStep() runs on the Sonos polling task, the only writer.
+ * ntsSnapshot() may be called from any task; it copies under a spinlock.
+ */
+#pragma once
+
+#include <Arduino.h>
+#include <stdint.h>
+
+struct NtsNowPlaying {
+    uint8_t  channel;          // 1 or 2; 0 = nothing valid
+    char     title[128];       // episode: "NTS Guide to: Biwa", "Moxie w/ Guest"
+    char     location[48];     // "London"
+    char     tags[112];        // genres then moods: "No Talkin · Audio Research"
+    char     description[400]; // the episode blurb, folded to renderable text
+    char     slot[24];         // local time slot: "21:00-22:00"
+    char     artUrl[200];      // 400x400 episode picture
+};
+
+// Polling task, once per cycle with the current transport's URI, station name
+// and dc:title. Cheap unless a fetch is due. Returns true if it used the
+// network (so the caller can give the link the usual breather).
+bool ntsPollStep(bool isRadio, const String& uri, const String& stationName,
+                 const String& trackTitle);
+
+// Copy the current show. Returns false (and leaves *out zeroed) if there is
+// none — not NTS, or not fetched yet.
+bool ntsSnapshot(NtsNowPlaying* out);

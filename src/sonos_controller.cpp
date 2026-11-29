@@ -7,6 +7,7 @@
 #include "battery.h"
 #include "sleep_timer.h"      // format/parse under host test (test/test_sleep_timer)
 #include "sonos_topology.h"   // parser under host test (test/test_topology)
+#include "nts.h"              // NTS 1/2 show info from nts.live
 #include "config.h"
 #include "ui_network_guard.h"
 #include <HTTPClient.h>
@@ -2436,6 +2437,15 @@ void SonosController::pollingTaskFunction(void* param) {
             // Media info for radio (station name) periodic refresh
             if (tick % POLL_MEDIA_INFO_MODULO == 0 && dev->isRadioStation) {
                 ctrl->updateMediaInfo();
+                vTaskDelay(pdMS_TO_TICKS(200));
+            }
+
+            // NTS 1/2: show title and artwork from nts.live (src/nts.cpp).
+            // This task is the only writer of these fields, so reading them
+            // here without deviceMutex is safe. Cheap unless a fetch is due.
+            if (ntsPollStep(dev->isRadioStation, dev->currentURI,
+                            dev->radioStationName, dev->currentTrack)) {
+                ctrl->notifyUI(UPDATE_TRACK_INFO);
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
 

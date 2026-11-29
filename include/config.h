@@ -312,6 +312,15 @@
 #define POLL_MEDIA_INFO_MODULO  50      // Radio station info every 15s
 #define POLL_BASE_INTERVAL_MS   300     // Base polling interval
 
+// NTS Radio now-playing (src/nts.cpp). One small HTTPS GET to the unofficial
+// nts.live API while an NTS channel plays: on tune-in, then at each show change.
+#define NTS_API_URL             "https://www.nts.live/api/v2/live"
+#define NTS_REFRESH_MAX_MS      (10UL * 60UL * 1000UL)  // re-check at least this often
+#define NTS_REFRESH_MIN_MS      (60UL * 1000UL)         // never more often than this
+#define NTS_SHOW_END_SLACK_S    20                      // the API flips a little after the hour
+#define NTS_RETRY_MS            (60UL * 1000UL)         // after a failed fetch
+#define NTS_BUSY_RETRY_MS       5000UL                  // network busy / cooling down
+
 // Progress bar and lyric timing (include/position_estimate.h).
 //
 // The bar's value range. At 0-100 it could only move once every hundredth of
