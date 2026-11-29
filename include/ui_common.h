@@ -22,7 +22,11 @@
 
 // Firmware version
 #define FIRMWARE_VERSION "2.3.1"
-#define GITHUB_REPO "OpenSurface/SonosESP"
+// Where OTA looks for releases. This fork publishes its own builds, so panels
+// flashed from it update from it. Override with -DGITHUB_REPO=\"owner/repo\".
+#ifndef GITHUB_REPO
+#define GITHUB_REPO "blackmad/SonosESP"
+#endif
 #define GITHUB_API_URL "https://api.github.com/repos/" GITHUB_REPO "/releases/latest"
 
 // Album art configuration
