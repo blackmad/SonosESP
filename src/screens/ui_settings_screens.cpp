@@ -315,6 +315,42 @@ static void browseEnterRoot(const String& id, const String& title) {
     lv_screen_load(scr_browse);
 }
 
+// Make `id` the top of the browse trail without opening it, for callers that
+// then descend from it (the Favorites grid), so Back lands there.
+void browseSetRoot(const String& id, const String& title) {
+    browse_depth = 0;
+    current_browse_id    = id;
+    current_browse_title = title;
+}
+
+// Nothing playing -> show Favorites rather than an empty player. Called every
+// main-loop pass. Only acts while the player itself is on screen and untouched,
+// once per idle spell (re-armed when playback starts), so going back to the
+// player by hand is not undone over and over:
+//   - nothing loaded (no title): after 3s
+//   - paused/stopped on a track: after 60s
+// The 3s floor and the art-download check ride out the brief not-playing blips
+// Sonos reports between tracks, same as the clock screensaver's debounce.
+void idleHomeTick(void) {
+    static bool     armed      = true;
+    static uint32_t idle_since = 0;
+
+    SonosDevice* d = sonos.getCurrentDevice();
+    if (!d || d->posReadMs == 0) { idle_since = 0; return; }   // no status yet
+    if (ui_playing) { armed = true; idle_since = 0; return; }
+    if (!armed) return;
+    if (lv_screen_active() != scr_main || art_download_in_progress) { idle_since = 0; return; }
+
+    const uint32_t now  = millis();
+    const uint32_t need = ui_title.isEmpty() ? 3000 : 60000;
+    if (idle_since == 0) { idle_since = now; return; }
+    if (now - idle_since < need || now - last_touch_time < need) return;
+
+    armed = false;
+    Serial.println("[IDLE] Nothing playing - showing Favorites");
+    openFavorites();
+}
+
 // Descend into a child container, remembering the level being left.
 static void browseDescend(const String& id, const String& title) {
     if (browse_depth < BROWSE_STACK_MAX) {
@@ -686,6 +722,110 @@ void createBrowseScreen() {
     if (old_browse) lv_obj_delete(old_browse);
 }
 
+// What tapping a browse row does: play it, or open it if it is a folder. Shared
+// with the Favorites grid. `id` is the DIDL object id, `itemXML` the whole
+// <item>/<container> element as browseContent() returned it.
+void browseActivateItem(const String& id, const String& itemXML, bool isContainer) {
+    String uri = sonos.extractXML(itemXML, "res");
+    // decodeHTMLEntities(), NOT sonos.decodeHTML(). The DIDL arrives double-
+    // escaped, so the <res> still carries &amp; after browseContent()'s pass
+    // and needs ONE more entity decode - but decodeHTML() also URL-decodes
+    // %3A -> ':', %2F -> '/', %26 -> '&' and so on, and a Sonos object id is
+    // percent-encoded BY DESIGN. Every favourite this speaker stores reads
+    //
+    //     x-rincon-cpcontainer:1006206clibraryplaylist%3Ap.8Wx63KEuV5X2rb?sid=204&flags=8300&sn=4
+    //
+    // and the id inside its r:resMD is the same "%3A" form. Rewriting the URI
+    // to "libraryplaylist:p.8Wx..." made URI and metadata name two different
+    // objects, and the player answered AddURIToQueue with HTTP 500 / UPnP 800
+    // for every Apple Music playlist. Measured against a Sonos Move
+    // (96.1-79270): same metadata, ':' -> 500/800, '%3A' -> 200, 171 tracks.
+    // Radio favourites carry the same corruption ("radio%3Ara..." -> "radio:ra...")
+    // and only kept working because SetAVTransportURI tolerates it.
+    uri = decodeHTMLEntities(uri);
+
+    if (isContainer) {
+        if (id.startsWith("SQ:") && id.indexOf("/") < 0) {
+            // Decoded: the title goes into the DIDL playPlaylist() builds,
+            // so a raw &amp; here would be re-escaped into &amp;amp;.
+            String title = sonos.decodeHTML(sonos.extractXML(itemXML, "dc:title"));
+            Serial.printf("[BROWSE] Playing playlist: %s (ID: %s)\n", title.c_str(), id.c_str());
+            sonos.playPlaylist(id.c_str(), title.c_str());
+            lv_screen_load(scr_main);
+        } else {
+            browseDescend(id, sonos.decodeHTML(sonos.extractXML(itemXML, "dc:title")));
+        }
+    } else {
+
+        if (uri.length() == 0) {
+            String resMD = sonos.extractXML(itemXML, "r:resMD");
+            if (resMD.length() > 0) {
+                // Same rule as the URI above: this resMD yields a container
+                // id and a <res> URI, both percent-encoded. Entities only.
+                resMD = decodeHTMLEntities(resMD);
+
+                if (resMD.indexOf("<upnp:class>object.container</upnp:class>") >= 0) {
+                    int idStart = resMD.indexOf("id=\"") + 4;
+                    int idEnd = resMD.indexOf("\"", idStart);
+                    String containerID = resMD.substring(idStart, idEnd);
+                    Serial.printf("[BROWSE] Shortcut to container: %s\n", containerID.c_str());
+                    browseDescend(containerID,
+                                  sonos.decodeHTML(sonos.extractXML(resMD, "dc:title")));
+                    return;
+                }
+
+                uri = sonos.extractXML(resMD, "res");
+            }
+        }
+
+        if (uri.startsWith("x-rincon-cpcontainer:")) {
+            // Favorites, and service albums/playlists, are containers: the
+            // whole thing becomes the transport rather than one track being
+            // played.
+            //
+            // The metadata MUST be r:resMD, not the favourite item itself.
+            // A favourite looks like this:
+            //     <res>x-rincon-cpcontainer:1006...?sid=284</res>
+            //     <r:resMD>...<desc id="cdudn">SA_RINCON72711_..._Token</desc>...</r:resMD>
+            // and that cdudn token is what tells the player WHICH service
+            // account resolves the container. Hand Sonos the outer <item>
+            // instead and it cannot resolve anything, so the tap silently
+            // does nothing — which is exactly what was reported.
+            //
+            // resMD is passed still-escaped: playContainer() runs
+            // decodeHTMLEntities() on it before re-encoding for SOAP.
+            String meta = sonos.extractXML(itemXML, "r:resMD");
+            if (meta.length() == 0) meta = itemXML;   // non-favourite containers
+            Serial.printf("[BROWSE] Playing container: %s\n", uri.c_str());
+            sonos.playContainer(uri.c_str(), meta.c_str());
+            lv_screen_load(scr_main);
+        } else if (uri.length() > 0) {
+            // A favourited RADIO STATION needs r:resMD exactly as a favourited
+            // playlist does. x-sonosapi-stream: is service content too, and the
+            // <desc id="cdudn">SA_RINCON..._Token</desc> inside resMD is what
+            // names the account that resolves it. Handing Sonos the outer
+            // <item> instead is accepted WITHOUT an error and then plays
+            // nothing at all — #125, still failing after the size limit was
+            // raised, because only the container branch had been fixed.
+            //
+            // Note the asymmetry, which is easy to get wrong: playContainer()
+            // runs decodeHTMLEntities() on what it is given, so it wants the
+            // escaped form; playURI() runs encodeXML(), so it wants the decoded
+            // one. Passing the same string to both would double-escape here.
+            String resMD = sonos.extractXML(itemXML, "r:resMD");
+            // Entities only - the item id in here ("100c706cradio%3Ara...") is
+            // percent-encoded like every other Sonos object id.
+            String meta  = resMD.length() ? decodeHTMLEntities(resMD) : itemXML;
+            Serial.printf("[BROWSE] Playing URI: %s%s\n", uri.c_str(),
+                          resMD.length() ? "  (with favourite metadata)" : "");
+            sonos.playURI(uri.c_str(), meta.c_str());
+            lv_screen_load(scr_main);
+        } else {
+            Serial.println("[BROWSE] No URI found!");
+        }
+    }
+}
+
 // Appends one page of rows to `list`, starting at `startIndex`. Returns how many
 // were added, so the caller can advance the offset.
 static int browsePopulate(lv_obj_t* list, int startIndex) {
@@ -797,107 +937,7 @@ static int browsePopulate(lv_obj_t* list, int startIndex) {
                 bool isContainer;
             };
             ItemData* data = (ItemData*)lv_obj_get_user_data((lv_obj_t*)lv_event_get_target(e));
-            String itemXML = String(data->itemXML);
-            String id = String(data->id);
-
-            String uri = sonos.extractXML(itemXML, "res");
-            // decodeHTMLEntities(), NOT sonos.decodeHTML(). The DIDL arrives double-
-            // escaped, so the <res> still carries &amp; after browseContent()'s pass
-            // and needs ONE more entity decode - but decodeHTML() also URL-decodes
-            // %3A -> ':', %2F -> '/', %26 -> '&' and so on, and a Sonos object id is
-            // percent-encoded BY DESIGN. Every favourite this speaker stores reads
-            //
-            //     x-rincon-cpcontainer:1006206clibraryplaylist%3Ap.8Wx63KEuV5X2rb?sid=204&flags=8300&sn=4
-            //
-            // and the id inside its r:resMD is the same "%3A" form. Rewriting the URI
-            // to "libraryplaylist:p.8Wx..." made URI and metadata name two different
-            // objects, and the player answered AddURIToQueue with HTTP 500 / UPnP 800
-            // for every Apple Music playlist. Measured against a Sonos Move
-            // (96.1-79270): same metadata, ':' -> 500/800, '%3A' -> 200, 171 tracks.
-            // Radio favourites carry the same corruption ("radio%3Ara..." -> "radio:ra...")
-            // and only kept working because SetAVTransportURI tolerates it.
-            uri = decodeHTMLEntities(uri);
-
-            if (data->isContainer) {
-                if (id.startsWith("SQ:") && id.indexOf("/") < 0) {
-                    // Decoded: the title goes into the DIDL playPlaylist() builds,
-                    // so a raw &amp; here would be re-escaped into &amp;amp;.
-                    String title = sonos.decodeHTML(sonos.extractXML(itemXML, "dc:title"));
-                    Serial.printf("[BROWSE] Playing playlist: %s (ID: %s)\n", title.c_str(), id.c_str());
-                    sonos.playPlaylist(id.c_str(), title.c_str());
-                    lv_screen_load(scr_main);
-                } else {
-                    browseDescend(id, sonos.decodeHTML(sonos.extractXML(itemXML, "dc:title")));
-                }
-            } else {
-
-                if (uri.length() == 0) {
-                    String resMD = sonos.extractXML(itemXML, "r:resMD");
-                    if (resMD.length() > 0) {
-                        // Same rule as the URI above: this resMD yields a container
-                        // id and a <res> URI, both percent-encoded. Entities only.
-                        resMD = decodeHTMLEntities(resMD);
-
-                        if (resMD.indexOf("<upnp:class>object.container</upnp:class>") >= 0) {
-                            int idStart = resMD.indexOf("id=\"") + 4;
-                            int idEnd = resMD.indexOf("\"", idStart);
-                            String containerID = resMD.substring(idStart, idEnd);
-                            Serial.printf("[BROWSE] Shortcut to container: %s\n", containerID.c_str());
-                            browseDescend(containerID,
-                                          sonos.decodeHTML(sonos.extractXML(resMD, "dc:title")));
-                            return;
-                        }
-
-                        uri = sonos.extractXML(resMD, "res");
-                    }
-                }
-
-                if (uri.startsWith("x-rincon-cpcontainer:")) {
-                    // Favorites, and service albums/playlists, are containers: the
-                    // whole thing becomes the transport rather than one track being
-                    // played.
-                    //
-                    // The metadata MUST be r:resMD, not the favourite item itself.
-                    // A favourite looks like this:
-                    //     <res>x-rincon-cpcontainer:1006...?sid=284</res>
-                    //     <r:resMD>...<desc id="cdudn">SA_RINCON72711_..._Token</desc>...</r:resMD>
-                    // and that cdudn token is what tells the player WHICH service
-                    // account resolves the container. Hand Sonos the outer <item>
-                    // instead and it cannot resolve anything, so the tap silently
-                    // does nothing — which is exactly what was reported.
-                    //
-                    // resMD is passed still-escaped: playContainer() runs
-                    // decodeHTMLEntities() on it before re-encoding for SOAP.
-                    String meta = sonos.extractXML(itemXML, "r:resMD");
-                    if (meta.length() == 0) meta = itemXML;   // non-favourite containers
-                    Serial.printf("[BROWSE] Playing container: %s\n", uri.c_str());
-                    sonos.playContainer(uri.c_str(), meta.c_str());
-                    lv_screen_load(scr_main);
-                } else if (uri.length() > 0) {
-                    // A favourited RADIO STATION needs r:resMD exactly as a favourited
-                    // playlist does. x-sonosapi-stream: is service content too, and the
-                    // <desc id="cdudn">SA_RINCON..._Token</desc> inside resMD is what
-                    // names the account that resolves it. Handing Sonos the outer
-                    // <item> instead is accepted WITHOUT an error and then plays
-                    // nothing at all — #125, still failing after the size limit was
-                    // raised, because only the container branch had been fixed.
-                    //
-                    // Note the asymmetry, which is easy to get wrong: playContainer()
-                    // runs decodeHTMLEntities() on what it is given, so it wants the
-                    // escaped form; playURI() runs encodeXML(), so it wants the decoded
-                    // one. Passing the same string to both would double-escape here.
-                    String resMD = sonos.extractXML(itemXML, "r:resMD");
-                    // Entities only - the item id in here ("100c706cradio%3Ara...") is
-                    // percent-encoded like every other Sonos object id.
-                    String meta  = resMD.length() ? decodeHTMLEntities(resMD) : itemXML;
-                    Serial.printf("[BROWSE] Playing URI: %s%s\n", uri.c_str(),
-                                  resMD.length() ? "  (with favourite metadata)" : "");
-                    sonos.playURI(uri.c_str(), meta.c_str());
-                    lv_screen_load(scr_main);
-                } else {
-                    Serial.println("[BROWSE] No URI found!");
-                }
-            }
+            browseActivateItem(String(data->id), String(data->itemXML), data->isContainer);
         }, LV_EVENT_CLICKED, NULL);
 
         searchPos = endPos + (isContainer ? 12 : 7);

@@ -27,6 +27,7 @@
 #include "ui_common.h"
 #include "lyrics.h"
 #include "ui_icons.h"
+#include "amber_icons.h"     // AMB_IC_STAR for the Favorites chip
 #include "ui_theme.h"        // amberBuildOverlays() - the queue drawer / rooms modal
 #include <esp_random.h>
 #include "ui_fonts.h"
@@ -47,11 +48,11 @@
 
 // ── Header chips ────────────────────────────────────────────────────────────
 // A row of circles at the right of the header, filled from the right edge:
-// settings, queue, LRC, battery. IM_CHIP_X(n) is the nth from that edge.
+// settings, queue, favorites, battery. IM_CHIP_X(n) is the nth from that edge.
 #define IM_CHIP        46
 #define IM_CHIP_GAP    12
 #define IM_CHIP_X(n)   (IM_RIGHT - (IM_CHIP + IM_CHIP_GAP) * (n) - IM_CHIP)
-#define IM_CHIPS       4                  // settings, queue, LRC, battery
+#define IM_CHIPS       4                  // settings, queue, favorites, battery
 
 #define IM_BAR_Y       386
 #define IM_BAR_H       94                   // 386 + 94 = 480, flush to the bottom
@@ -469,34 +470,24 @@ void buildImmersivePlayer() {
 
     // The selected speaker's battery, as the fourth header chip (#165). It was
     // a pill on the room line first, which read as a label stuck to the text
-    // rather than part of the header; a circle beside LRC belongs to the row.
+    // rather than part of the header; a circle in the chip row belongs to it.
     lv_obj_set_pos(batteryChipCreate(panel_right, BATTERY_BADGE_CURRENT, IM_CHIP),
                    SX(IM_CHIP_X(3)), SY(IM_HEAD_Y + 6));
 
     // Right-aligned header chips: settings hugs the right margin, then queue,
-    // the lyrics indicator, and the battery, each 12 left of the last.
+    // favorites and the battery, each 12 left of the last. No LRC lyrics-indicator chip:
+    // removed as header clutter; btn_lyrics stays NULL, which
+    // updateLyricsStatus() already handles.
     roundBtn(panel_right, MDI_COG, &lv_font_mdi_24, IM_CHIP_X(0), IM_HEAD_Y + 6, IM_CHIP,
              ev_settings, true);
     btn_queue = roundBtn(panel_right, MDI_PLAYLIST, &lv_font_mdi_24,
                          IM_CHIP_X(1), IM_HEAD_Y + 6, IM_CHIP, ev_queue, true);
     lv_obj_set_ext_click_area(btn_queue, 8);
-
-    // Lyrics indicator, same as Amber and SonosESP carry. Immersive was the only
-    // theme without one, so its header could not tell you whether the track had
-    // synced lyrics — on the theme whose whole point is a large lyric stage.
-    //
-    // Not a toggle: that setting is in Settings > General, and a second control
-    // for it only creates a way for the two to disagree. updateLyricsStatus()
-    // lights it; see btn_lyrics in ui_common.h.
-    btn_lyrics = roundBtn(panel_right, "", &font_text_12,
-                          IM_CHIP_X(2), IM_HEAD_Y + 6, IM_CHIP, NULL, true);
-    lv_obj_set_clickable(btn_lyrics, false);
-    if (lv_obj_get_child_count(btn_lyrics)) {
-        lv_obj_t* l = lv_obj_get_child(btn_lyrics, 0);
-        lv_label_set_text(l, "LRC");
-        lv_obj_set_style_text_letter_space(l, 1, 0);
-        lv_obj_set_style_text_color(l, COL_TEXT2, 0);
-    }
+    // Favorites, in the slot the LRC chip used to hold.
+    lv_obj_t* fav = roundBtn(panel_right, AMB_IC_STAR, &font_icon_24,
+                             IM_CHIP_X(2), IM_HEAD_Y + 6, IM_CHIP,
+                             [](lv_event_t* e) { (void)e; openFavorites(); }, true);
+    lv_obj_set_ext_click_area(fav, 8);
 
     lbl_lyrics_status = lv_label_create(panel_right);
     lv_label_set_text(lbl_lyrics_status, "");

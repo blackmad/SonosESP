@@ -608,6 +608,11 @@ void SonosController::setSleepTimer(int seconds) {
     xQueueSend(commandQueue, &cmd, 0);
 }
 
+void SonosController::partyMode() {
+    CommandRequest_t cmd = { CMD_PARTY_MODE, 0, 0 };
+    xQueueSend(commandQueue, &cmd, 0);
+}
+
 int SonosController::sleepTimerRemaining() {
     SonosDevice* dev = getCurrentDevice();
     const int32_t left = sleepLeftAtRead;
@@ -2095,6 +2100,42 @@ void SonosController::processCommand(CommandRequest_t* cmd) {
                               dur[0] ? dur : "off", (int)sleepLeftAtRead);
             else
                 Serial.printf("[SLEEP] Set %s - could not read it back\n", dur[0] ? dur : "off");
+            break;
+        }
+
+        case CMD_PARTY_MODE: {
+            // Fresh topology first, so speakers already in the group are skipped.
+            refreshGroupTopology(/*force=*/true);
+            SonosDevice* coord = transportTarget();
+            if (!coord) break;
+            const int ci = (int)(coord - devices);
+            if (ci < 0 || ci >= deviceCount) break;
+            // Snapshot the coordinator id: joinGroup() rewrites group fields.
+            String lead;
+            if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(100))) {
+                lead = coord->rinconID;
+                xSemaphoreGive(deviceMutex);
+            } else {
+                break;
+            }
+            int joined = 0, tried = 0;
+            for (int i = 0; i < deviceCount; i++) {
+                if (i == ci) continue;
+                bool member = false;
+                if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(100))) {
+                    member = uuidEquals(devices[i].groupCoordinatorUUID, lead);
+                    xSemaphoreGive(deviceMutex);
+                }
+                if (member) continue;
+                tried++;
+                if (joinGroup(i, ci)) joined++;
+                vTaskDelay(pdMS_TO_TICKS(150));   // same spacing as the other group SOAP loops
+            }
+            Serial.printf("[GROUP] Party mode: joined %d of %d speaker(s) to %s\n",
+                          joined, tried, coord->roomName.c_str());
+            vTaskDelay(pdMS_TO_TICKS(300));
+            refreshGroupTopology(/*force=*/true);
+            notifyUI(UPDATE_GROUPS);
             break;
         }
 

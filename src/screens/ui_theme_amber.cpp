@@ -703,26 +703,14 @@ void buildAmberPlayer() {
     lv_obj_set_style_text_font(chev, &font_icon_16, 0);
     lv_obj_set_style_text_color(chev, AMB_TEXT3, 0);
 
-    // LRC / queue / settings, right-aligned in that order.
+    // Favorites / queue / settings, right-aligned in that order. (No LRC
+    // lyrics-indicator chip: btn_lyrics stays NULL, which updateLyricsStatus()
+    // already handles.)
     const int chip = AP_HEAD_H, gap = 10;
-    // An INDICATOR, not a control. It briefly toggled lyrics, but that setting
-    // already lives in Settings > General and two places to change one thing is
-    // an invitation for them to disagree. What it is actually good for is saying
-    // whether THIS track has synced lyrics — which is a thing you cannot
-    // otherwise tell until the shelf either fills or does not.
-    //
-    // No callback, so it gives no press feedback for something it will not do.
-    // updateLyricsStatus() lights it; see btn_lyrics in ui_common.h.
-    lv_obj_t* lrc = roundBtn(panel_right, "", &font_text_12, AP_RIGHT - chip * 3 - gap * 2,
-                             AP_HEAD_Y, chip, NULL, true, AMB_TEXT3);
-    lv_obj_set_clickable(lrc, false);
-    btn_lyrics = lrc;
-    // A text chip, not a glyph: the MDI set carries no "lyrics" icon and the
-    // canvas labels this one "LRC" anyway.
-    if (lv_obj_t* l = lv_obj_get_child(lrc, 0)) {
-        lv_label_set_text(l, "LRC");
-        lv_obj_set_style_text_letter_space(l, 1, 0);
-    }
+    lv_obj_t* fav = roundBtn(panel_right, AMB_IC_STAR, &font_icon_24,
+                             AP_RIGHT - chip * 3 - gap * 2, AP_HEAD_Y, chip,
+                             [](lv_event_t* e) { (void)e; openFavorites(); }, true, AMB_TEXT2);
+    lv_obj_set_ext_click_area(fav, 8);
 
     btn_queue = roundBtn(panel_right, AMB_IC_QUEUE, &font_icon_24,
                          AP_RIGHT - chip * 2 - gap, AP_HEAD_Y, chip, ev_queue, true, AMB_TEXT2);

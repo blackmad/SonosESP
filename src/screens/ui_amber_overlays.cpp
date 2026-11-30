@@ -355,6 +355,42 @@ static void ovBuildRooms(lv_obj_t* parent) {
     lv_obj_t* x = ovCloseBtn(head, 38);
     lv_obj_align(x, LV_ALIGN_RIGHT_MID, 0, 0);
 
+    // Party mode: one tap groups every speaker with the selected room.
+    lv_obj_t* party = lv_button_create(head);
+    lv_obj_set_size(party, LV_SIZE_CONTENT, SY(38));
+    // Anchored to the header's right edge, left of the close button, so it
+    // grows leftward when its label changes.
+    lv_obj_align(party, LV_ALIGN_RIGHT_MID, -(SMIN(38) + SX(12)), 0);
+    lv_obj_set_style_radius(party, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(party, AMB_RAISED, 0);
+    lv_obj_set_style_bg_color(party, AMB_ACCENT_DIM, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(party, 1, 0);
+    lv_obj_set_style_border_color(party, AMB_ACCENT_DIM, 0);
+    lv_obj_set_style_shadow_width(party, 0, 0);
+    lv_obj_set_style_pad_hor(party, SX(14), 0);
+    lv_obj_set_style_pad_ver(party, 0, 0);
+    lv_obj_set_style_pad_column(party, SX(8), 0);
+    lv_obj_set_flex_flow(party, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(party, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_ext_click_area(party, 6);
+    ambLabel(party, &font_icon_24, AMB_ACCENT, AMB_IC_GROUPS);
+    ambLabel(party, &font_text_14, AMB_TEXT, "Party");
+    lv_obj_add_event_cb(party, [](lv_event_t* e) {
+        // Fast boot restores only the selected speaker from cache, so with one
+        // known speaker there is nobody to join yet: scan first. Discovery runs
+        // on this (UI) task, like the Speakers and Groups scan buttons, and
+        // keeps the selected speaker by identity.
+        if (sonos.getDeviceCount() <= 1) {
+            lv_obj_t* btn = (lv_obj_t*)lv_event_get_target(e);
+            if (lv_obj_t* lbl = lv_obj_get_child(btn, 1)) lv_label_set_text(lbl, "Finding speakers...");
+            lv_refr_now(NULL);
+            sonos.discoverDevices();
+            if (lv_obj_t* lbl = lv_obj_get_child(btn, 1)) lv_label_set_text(lbl, "Party");
+        }
+        sonos.partyMode();
+        amberHideOverlay();
+    }, LV_EVENT_CLICKED, NULL);
+
     ov_rooms_list = lv_obj_create(ov_rooms);
     lv_obj_set_size(ov_rooms_list, SX(OV_ROOMS_W), LV_SIZE_CONTENT);
     lv_obj_set_pos(ov_rooms_list, 0, SY(58));

@@ -236,7 +236,8 @@ void buildClassicPlayer() {
     lv_obj_set_style_transform_scale_y(btn_sources, 280, LV_STATE_PRESSED);
     lv_obj_set_style_transition(btn_sources, &trans_btn, LV_STATE_PRESSED);
     lv_obj_set_style_transition(btn_sources, &trans_btn, 0);
-    lv_obj_add_event_cb(btn_sources, [](lv_event_t* e) { lv_screen_load(scr_sources); }, LV_EVENT_CLICKED, NULL);
+    // Straight to Favorites, the common case; its Back arrow leads to all Sources.
+    lv_obj_add_event_cb(btn_sources, [](lv_event_t* e) { openFavorites(); }, LV_EVENT_CLICKED, NULL);
     lv_obj_t* ico_src = lv_label_create(btn_sources);
     lv_label_set_text(ico_src, MDI_MUSIC_NOTE);
     lv_obj_set_style_text_font(ico_src, &lv_font_mdi_24, 0);
@@ -271,23 +272,8 @@ void buildClassicPlayer() {
     lv_obj_set_style_text_color(lbl_artist, COL_TEXT2, 0);
     lv_obj_set_style_text_font(lbl_artist, &font_text_16, 0);
 
-    // ── Lyrics indicator ────────────────────────────────────────────────────
-    // Lit when the current track actually has synced lyrics. Deliberately NOT a
-    // toggle: that setting lives in Settings > General, and a second control for
-    // it would only create a way for the two to disagree. Not clickable, so it
-    // does not offer press feedback for something it will not do.
-    // updateLyricsStatus() drives it; see btn_lyrics in ui_common.h.
-    lv_obj_t* btn_lrc = lv_button_create(panel_right);
-    lv_obj_set_size(btn_lrc, SMIN(38), SMIN(38));
-    lv_obj_set_pos(btn_lrc, SX(205), SY(18));
-    headerCircle(btn_lrc);
-    lv_obj_set_clickable(btn_lrc, false);
-    btn_lyrics = btn_lrc;
-    lv_obj_t* ico_lrc = lv_label_create(btn_lrc);
-    lv_label_set_text(ico_lrc, "LRC");
-    lv_obj_set_style_text_font(ico_lrc, &font_text_12, 0);
-    lv_obj_set_style_text_color(ico_lrc, COL_TEXT2, 0);
-    lv_obj_center(ico_lrc);
+    // No LRC lyrics-indicator chip: removed as header clutter. btn_lyrics stays
+    // NULL, which updateLyricsStatus() already handles.
 
     // Queue/Playlist button — aligned with artist row
     btn_queue = lv_button_create(panel_right);
@@ -517,7 +503,7 @@ void buildClassicPlayer() {
     // Make it clickable to play next track
     lv_obj_set_clickable(lbl_next_artist, true);
     lv_obj_add_event_cb(lbl_next_artist, [](lv_event_t* e) {
-        if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        if (lv_event_get_code(e) == LV_EVENT_CLICKED && !ntsDescriptionActive()) {
             sonos.next();
         }
     }, LV_EVENT_ALL, NULL);

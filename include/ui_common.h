@@ -278,6 +278,10 @@ void createWiFiScreen();
 void createOTAScreen();
 void createSourcesScreen();
 void createBrowseScreen();
+void openFavorites(void);   // Standalone Favorites grid (ui_favorites_screen.cpp)
+void browseSetRoot(const String& id, const String& title);
+void browseActivateItem(const String& id, const String& itemXML, bool isContainer);
+void idleHomeTick(void);    // main loop: nothing playing -> show Favorites
 void createGroupsScreen();
 void createGeneralScreen();
 void createClockScreen();
@@ -399,6 +403,9 @@ void setRadioMode(bool enable);
 // See the comment at the definition; without these a theme change during radio,
 // line-in or TV playback leaves the new player in the wrong mode.
 void radioModeForget(void);
+// True while lbl_next_artist is showing an NTS episode description (tap opens
+// the full text), so the label's usual tap action should stand down.
+bool ntsDescriptionActive(void);
 void updateRadioModeUI();
 
 // Line-in mode UI adaptation

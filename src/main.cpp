@@ -892,6 +892,7 @@ static void mainAppTask(void* param) {
             processUpdates();
             checkAutoDim();
             checkClockTrigger();
+            idleHomeTick();
             checkWiFiReconnect();
             logHeapStatus();  // Periodic memory monitoring
             screenshotPoll();  // serial "screenshot" command — no-op otherwise

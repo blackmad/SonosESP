@@ -39,6 +39,124 @@ static void setHiddenIfChanged(lv_obj_t* obj, bool hidden) {
     lv_obj_set_hidden(obj, hidden);
 }
 
+// ── NTS description: one truncated line, tap for the whole blurb ────────────
+// The themes give lbl_next_artist a circular scroll, which for a 400-char
+// episode description races past unreadably. While NTS is on air it becomes a
+// single "..."-truncated line, and tapping it opens the full text in a modal.
+static lv_obj_t* nts_modal = nullptr;
+
+static void ntsModalClose(lv_event_t* e) {
+    (void)e;
+    if (!nts_modal) return;
+    lv_obj_t* m = nts_modal;
+    nts_modal = nullptr;
+    lv_obj_delete_async(m);   // we may be inside one of its own event callbacks
+}
+
+static void ntsModalOpen(void) {
+    static NtsNowPlaying nts;   // ~1KB, off the UI stack
+    if (nts_modal || !ntsSnapshot(&nts) || !nts.description[0]) return;
+
+    // Full-screen dimmed backdrop on the top layer; tapping anywhere closes it.
+    nts_modal = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(nts_modal);
+    lv_obj_set_size(nts_modal, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(nts_modal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(nts_modal, LV_OPA_70, 0);
+    lv_obj_add_flag(nts_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(nts_modal, ntsModalClose, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t* card = lv_obj_create(nts_modal);
+    lv_obj_set_size(card, LV_PCT(84), LV_PCT(76));
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, COL_CARD, 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(card, 0, 0);
+    lv_obj_set_style_radius(card, SMIN(16), 0);
+    lv_obj_set_style_pad_all(card, SMIN(24), 0);
+    lv_obj_set_style_pad_row(card, SY(12), 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(card, LV_DIR_VER);
+    // Tapping the card closes too (CLICKED fires after a press with no scroll
+    // drag), so there is no small target to hunt for.
+    lv_obj_add_event_cb(card, ntsModalClose, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t* title = lv_label_create(card);
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(title, nts.title);
+    lv_obj_set_style_text_font(title, &font_text_20, 0);
+    lv_obj_set_style_text_color(title, COL_TEXT, 0);
+
+    if (nts.tags[0] || nts.slot[0]) {
+        char meta[160];
+        snprintf(meta, sizeof(meta), "%s%s%s", nts.slot, (nts.slot[0] && nts.tags[0]) ? "  ·  " : "", nts.tags);
+        lv_obj_t* l = lv_label_create(card);
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_label_set_text(l, meta);
+        lv_obj_set_style_text_font(l, &font_text_14, 0);
+        lv_obj_set_style_text_color(l, COL_TEXT2, 0);
+    }
+
+    lv_obj_t* body = lv_label_create(card);
+    lv_obj_set_width(body, LV_PCT(100));
+    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(body, nts.description);
+    lv_obj_set_style_text_font(body, &font_text_16, 0);
+    lv_obj_set_style_text_color(body, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(body, SY(4), 0);
+}
+
+static void ntsDescClicked(lv_event_t* e) {
+    (void)e;
+    ntsModalOpen();   // no-op unless NTS is on air with a description
+}
+
+// The widget we last switched to truncate mode, and what it had before, so it
+// can be put back when NTS stops. Cleared if the widget is deleted (theme
+// rebuild) so a recycled address is never mistaken for it.
+static lv_obj_t* nts_desc_lbl = nullptr;
+static lv_obj_t* nts_hooked_lbl = nullptr;   // widget carrying ntsDescClicked
+static lv_label_long_mode_t nts_desc_prev_mode = LV_LABEL_LONG_SCROLL_CIRCULAR;
+static int32_t nts_desc_prev_h = LV_SIZE_CONTENT;
+static bool nts_desc_prev_clickable = false;
+
+static void ntsDescDeleted(lv_event_t* e) {
+    lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+    if (obj == nts_desc_lbl) nts_desc_lbl = nullptr;
+    if (obj == nts_hooked_lbl) nts_hooked_lbl = nullptr;
+}
+
+static void ntsDescApply(bool nts) {
+    lv_obj_t* lbl = lbl_next_artist;
+    if (nts && lbl && nts_desc_lbl != lbl) {
+        if (nts_hooked_lbl != lbl) {
+            lv_obj_add_event_cb(lbl, ntsDescClicked, LV_EVENT_CLICKED, NULL);
+            lv_obj_add_event_cb(lbl, ntsDescDeleted, LV_EVENT_DELETE, NULL);
+            nts_hooked_lbl = lbl;
+        }
+        nts_desc_lbl = lbl;
+        nts_desc_prev_mode = lv_label_get_long_mode(lbl);
+        nts_desc_prev_h = lv_obj_get_style_height(lbl, LV_PART_MAIN);
+        nts_desc_prev_clickable = lv_obj_has_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+        // DOT needs a bounded height, otherwise the label wraps instead of
+        // truncating.
+        lv_obj_set_height(lbl, lv_font_get_line_height(lv_obj_get_style_text_font(lbl, LV_PART_MAIN)));
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_add_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(lbl, SMIN(12));
+    } else if (!nts && nts_desc_lbl && nts_desc_lbl == lbl) {
+        lv_label_set_long_mode(lbl, nts_desc_prev_mode);
+        lv_obj_set_height(lbl, nts_desc_prev_h);
+        if (!nts_desc_prev_clickable) lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+        nts_desc_lbl = nullptr;
+    }
+    if (!nts && nts_modal) ntsModalClose(nullptr);
+}
+
+bool ntsDescriptionActive(void) { return nts_desc_lbl != nullptr && nts_desc_lbl == lbl_next_artist; }
+
 // Adapt UI for radio mode - hide/show appropriate controls
 void setRadioMode(bool enable) {
     if (is_radio_mode == enable) return; // Already in correct mode
@@ -114,7 +232,7 @@ void updateRadioModeUI() {
     bool isRadio = dev->isRadioStation;
     setRadioMode(isRadio);
 
-    if (!isRadio) return;
+    if (!isRadio) { ntsDescApply(false); return; }
 
     // For radio: Use radioStationName for title if available
     // The currentTrack field may contain current song from streamContent
@@ -207,6 +325,7 @@ void updateRadioModeUI() {
     setHiddenIfChanged(lbl_next_header, !nts);
     setHiddenIfChanged(lbl_next_title,  !nts);
     setHiddenIfChanged(lbl_next_artist, !nts || !nts_now.description[0]);
+    ntsDescApply(nts && nts_now.description[0]);
 
     // Update UI labels
     static String last_displayed_title = "";

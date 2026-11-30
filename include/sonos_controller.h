@@ -32,7 +32,8 @@ typedef enum {
     CMD_LEAVE_GROUP,
     CMD_SET_DEVICE_VOLUME,   // value = level, value2 = device index
     CMD_CLEAR_QUEUE,
-    CMD_SET_SLEEP_TIMER      // value = seconds; 0 turns the timer off (issue #173)
+    CMD_SET_SLEEP_TIMER,     // value = seconds; 0 turns the timer off (issue #173)
+    CMD_PARTY_MODE           // join every known speaker to the selected room's group
 } SonosCommand_e;
 
 typedef struct {
@@ -288,6 +289,10 @@ public:
     // Sleep timer (issue #173). Queued like every command, and sent to the
     // group's coordinator, which owns the countdown. seconds <= 0 turns it off.
     void setSleepTimer(int seconds);
+
+    // Party mode: join every discovered speaker to the selected room's group, so
+    // the whole house plays what this room plays. Queued; runs on the network task.
+    void partyMode();
 
     // Seconds left on the selected room's timer: 0 when none is running, -1 when
     // not known yet (just booted, or the room just changed). Safe from the UI.
