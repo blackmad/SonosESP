@@ -10,7 +10,10 @@
  * comes up instantly with art, across reboots:
  *   /fav/list.xml     the last Browse("FV:2") DIDL; shown first, then refreshed
  *   /fav/<key>.565    each tile's art, already scaled: u16 w, u16 h, RGB565
- * plus an in-PSRAM copy of every thumbnail shown this boot.
+ * plus an in-PSRAM copy of every thumbnail shown this boot. Underneath both
+ * sits a bundle built into the firmware (fav_bundle.h): the favourites and
+ * their thumbnails as they were when the firmware was built, so a fresh board
+ * shows the grid with art before it has downloaded anything.
  *
  * ── Threads ────────────────────────────────────────────────────────────────
  * Flash writes must not run on a task whose stack is in PSRAM, and mainAppTask
@@ -29,6 +32,7 @@
 #include "amber.h"
 #include "amber_icons.h"
 #include "ui_icons.h"
+#include "fav_bundle.h"   // favourites + art bundled at build time
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -407,6 +411,20 @@ static uint16_t* readArtFile(uint32_t key) {
     return px;
 }
 
+// A thumbnail from the firmware bundle, matched on the URL we would fetch.
+// Copied to PSRAM so it is owned like every other cache entry.
+static uint16_t* bundledArt(const String& url) {
+    if (FAV_BUNDLE_TILE != FAV_TILE || url.length() == 0) return nullptr;
+    for (int i = 0; i < FAV_BUNDLE_COUNT; i++) {
+        if (strcmp(FAV_BUNDLE_TILES[i].url, url.c_str()) != 0) continue;
+        const size_t bytes = (size_t)FAV_TILE * FAV_TILE * 2;
+        uint16_t* px = (uint16_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+        if (px) memcpy(px, FAV_BUNDLE_TILES[i].px, bytes);
+        return px;
+    }
+    return nullptr;
+}
+
 static void writeArtFile(uint32_t key, const uint16_t* px) {
     char path[32];
     artPath(path, sizeof(path), key);
@@ -569,6 +587,8 @@ static void favTick(lv_timer_t*) {
             File f = LittleFS.open(FAV_LIST_PATH, "r");
             if (f) { didl = f.readString(); f.close(); }
         }
+        // First boot (or a wiped cache): the list as it was at build time.
+        if (!didl.length() && FAV_BUNDLE_DIDL[0]) didl = FAV_BUNDLE_DIDL;
         if (didl.length()) showDidl(didl);
         else buildGrid();
         return;
@@ -598,6 +618,10 @@ static void favTick(lv_timer_t*) {
         if (f.attached || !f.key || keyIn(art_missing, art_missing_n, f.key)) continue;
         if (ArtEntry* e = artFind(f.key)) { attachArt(f, e); return; }
         if (keyIn(art_inflight, art_inflight_n, f.key)) continue;
+        if (uint16_t* px = bundledArt(f.artUrl)) {
+            if (ArtEntry* e = cacheInsert(f.key, px)) attachArt(f, e);
+            return;
+        }
         if (favFs()) {
             if (uint16_t* px = readArtFile(f.key)) {
                 if (ArtEntry* e = cacheInsert(f.key, px)) attachArt(f, e);

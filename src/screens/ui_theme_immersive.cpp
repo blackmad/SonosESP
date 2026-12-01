@@ -48,11 +48,11 @@
 
 // ── Header chips ────────────────────────────────────────────────────────────
 // A row of circles at the right of the header, filled from the right edge:
-// settings, queue, favorites, battery. IM_CHIP_X(n) is the nth from that edge.
+// settings, queue, favorites, party, battery. IM_CHIP_X(n) is the nth from that edge.
 #define IM_CHIP        46
 #define IM_CHIP_GAP    12
 #define IM_CHIP_X(n)   (IM_RIGHT - (IM_CHIP + IM_CHIP_GAP) * (n) - IM_CHIP)
-#define IM_CHIPS       4                  // settings, queue, favorites, battery
+#define IM_CHIPS       5                  // settings, queue, favorites, party, battery
 
 #define IM_BAR_Y       386
 #define IM_BAR_H       94                   // 386 + 94 = 480, flush to the bottom
@@ -468,11 +468,11 @@ void buildImmersivePlayer() {
     lv_obj_set_style_text_opa(lbl_device_name, LV_OPA_60, 0);
     lv_obj_set_style_text_font(lbl_device_name, &font_text_14, 0);
 
-    // The selected speaker's battery, as the fourth header chip (#165). It was
+    // The selected speaker's battery, as the last header chip (#165). It was
     // a pill on the room line first, which read as a label stuck to the text
     // rather than part of the header; a circle in the chip row belongs to it.
     lv_obj_set_pos(batteryChipCreate(panel_right, BATTERY_BADGE_CURRENT, IM_CHIP),
-                   SX(IM_CHIP_X(3)), SY(IM_HEAD_Y + 6));
+                   SX(IM_CHIP_X(4)), SY(IM_HEAD_Y + 6));
 
     // Right-aligned header chips: settings hugs the right margin, then queue,
     // favorites and the battery, each 12 left of the last. No LRC lyrics-indicator chip:
@@ -488,6 +488,12 @@ void buildImmersivePlayer() {
                              IM_CHIP_X(2), IM_HEAD_Y + 6, IM_CHIP,
                              [](lv_event_t* e) { (void)e; openFavorites(); }, true);
     lv_obj_set_ext_click_area(fav, 8);
+    // Party mode: one tap groups every speaker with this room (queued to the
+    // network task, so nothing waits here).
+    lv_obj_t* party = roundBtn(panel_right, AMB_IC_GROUPS, &font_icon_24,
+                               IM_CHIP_X(3), IM_HEAD_Y + 6, IM_CHIP,
+                               [](lv_event_t* e) { (void)e; sonos.partyMode(); }, true);
+    lv_obj_set_ext_click_area(party, 6);
 
     lbl_lyrics_status = lv_label_create(panel_right);
     lv_label_set_text(lbl_lyrics_status, "");
@@ -604,11 +610,8 @@ void buildImmersivePlayer() {
         else             { im_vol_set_open(true); }
     }, LV_EVENT_CLICKED, NULL);
 
-    // Sleep timer (issue #173), in the gap between next and the volume icon:
-    // 664..708, so 14px clear of next and 16px clear of mute. Icon only — this
-    // bar is icon-only by design and the minutes live in the sheet it opens —
-    // and it lights in the accent colour while a timer runs.
-    lv_obj_set_pos(sleepButtonCreate(bar, SLEEP_BTN_ROUND), SX(664), SY(IM_BAR_MID(44)));
+    // No sleep-timer button here any more (it sat at 664, between next and
+    // mute): removed as unused. The timer still works from the Sonos app.
 
     // Shares the progress row's slot — only one of the two is visible at a time.
     slider_vol = lv_slider_create(bar);

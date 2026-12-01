@@ -94,7 +94,7 @@
 #define LV_USE_BAR 1
 #define LV_USE_BTN 1
 #define LV_USE_BTNMATRIX 1
-#define LV_USE_CANVAS 0
+#define LV_USE_CANVAS 1   /* the QR code widget draws into one */
 #define LV_USE_CHECKBOX 0  /* unused (was linked: 5 syms) */
 #define LV_USE_DROPDOWN 1
 #define LV_USE_IMG 1
@@ -119,6 +119,7 @@
 #define LV_USE_CALENDAR 0
 #define LV_USE_COLORWHEEL 0
 #define LV_USE_IMGBTN 0  /* unused */
+#define LV_USE_QRCODE 1  /* NTS: link to the show on nts.live */
 #define LV_USE_KEYBOARD 1
 #define LV_USE_LED 0
 #define LV_USE_METER 0

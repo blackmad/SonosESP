@@ -290,9 +290,11 @@ public:
     // group's coordinator, which owns the countdown. seconds <= 0 turns it off.
     void setSleepTimer(int seconds);
 
-    // Party mode: join every discovered speaker to the selected room's group, so
-    // the whole house plays what this room plays. Queued; runs on the network task.
+    // Party mode: join every speaker in the household to the selected room's
+    // group, so the whole house plays what this room plays. Queued; runs on the
+    // network task, and needs no scan: the speakers come from the topology.
     void partyMode();
+    void runPartyMode();   // network task: does the work partyMode() queues
 
     // Seconds left on the selected room's timer: 0 when none is running, -1 when
     // not known yet (just booted, or the room just changed). Safe from the UI.
@@ -352,6 +354,11 @@ public:
     // costs one, and is authoritative rather than inferred from transport URIs.
     // Throttled internally — call it freely. Returns true if the topology was parsed.
     bool refreshGroupTopology(bool force = false);
+
+    // Add every speaker the topology lists that devices[] does not have yet
+    // (a fast boot knows only the cached speaker). `buf` is the decoded
+    // GetZoneGroupState. Fetches each new speaker's room name. Returns the count added.
+    int adoptTopologyMembers(const char* buf, size_t len);
 
     // Compare two RINCON UUIDs. ALWAYS use this instead of ==; RINCON case is not
     // stable across the sources we read it from, and a case-sensitive compare is what

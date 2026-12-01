@@ -273,7 +273,25 @@ void buildClassicPlayer() {
     lv_obj_set_style_text_font(lbl_artist, &font_text_16, 0);
 
     // No LRC lyrics-indicator chip: removed as header clutter. btn_lyrics stays
-    // NULL, which updateLyricsStatus() already handles.
+    // NULL, which updateLyricsStatus() already handles. Its header slot (x=205,
+    // which lbl_device_name's 142px width already clears) now holds Party.
+    lv_obj_t* btn_party = lv_button_create(panel_right);
+    lv_obj_set_size(btn_party, SMIN(38), SMIN(38));
+    lv_obj_set_pos(btn_party, SX(205), SY(18));
+    headerCircle(btn_party);
+    lv_obj_set_ext_click_area(btn_party, 5);
+    lv_obj_set_style_transform_scale_x(btn_party, 280, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_scale_y(btn_party, 280, LV_STATE_PRESSED);
+    lv_obj_set_style_transition(btn_party, &trans_btn, LV_STATE_PRESSED);
+    lv_obj_set_style_transition(btn_party, &trans_btn, 0);
+    // Party mode: group every speaker with this room. Queued to the network task.
+    lv_obj_add_event_cb(btn_party, [](lv_event_t* e) { (void)e; sonos.partyMode(); },
+                        LV_EVENT_CLICKED, NULL);
+    lv_obj_t* ico_party = lv_label_create(btn_party);
+    lv_label_set_text(ico_party, MDI_SPEAKER_MULTIPLE);
+    lv_obj_set_style_text_font(ico_party, &lv_font_mdi_24, 0);
+    lv_obj_set_style_text_color(ico_party, COL_TEXT, 0);
+    lv_obj_center(ico_party);
 
     // Queue/Playlist button — aligned with artist row
     btn_queue = lv_button_create(panel_right);
@@ -522,7 +540,8 @@ void buildClassicPlayer() {
         lv_obj_set_clickable(row, false);
 
         lv_obj_align(batteryBadgeCreate(row, BATTERY_BADGE_CURRENT), LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_align(sleepButtonCreate(row, SLEEP_BTN_PILL), LV_ALIGN_RIGHT_MID, 0, 0);
+        // No sleep-timer button: removed as unused (the timer still works
+        // from the Sonos app).
     }
 
     // ── Overlays ────────────────────────────────────────────────────────────

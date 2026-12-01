@@ -279,6 +279,157 @@ void test_respects_buffer_limits(void) {
     TEST_ASSERT_TRUE(g[0].memberCount <= 8);
 }
 
+
+// ---------------------------------------------------------------------------
+// parsePartyTargets
+// ---------------------------------------------------------------------------
+
+// A member with its own address and optional extra attributes, the shape real
+// payloads carry (Invisible on a stereo pair's second half, IsZoneBridge on a
+// Boost).
+static std::string memberAt(const char* uuid, const char* ip, const char* extra = "") {
+    return std::string("<ZoneGroupMember UUID=\"") + uuid + "\" ZoneName=\"Room\"" +
+           " Location=\"http://" + ip + ":1400/xml/device_description.xml\"" +
+           " Configuration=\"1\"" + extra + "/>";
+}
+
+static int party(const std::string& xml, const char* coord, uint8_t (*ips)[4], int max) {
+    static std::string buf;   // slices point into it
+    buf = xml;
+    size_t n = decodeInPlace(&buf[0], buf.size());
+    return parsePartyTargets(buf.c_str(), n, coord, cstrLen(coord), ips, max);
+}
+
+static bool ipIs(const uint8_t ip[4], int a, int b, int c, int d) {
+    return ip[0] == a && ip[1] == b && ip[2] == c && ip[3] == d;
+}
+
+// Every speaker outside our group is a target; our group's members are not.
+void test_party_targets_skip_own_group(void) {
+    std::string xml = wrap(
+        group(LIVING,  memberAt(LIVING, "192.168.1.10") + memberAt(KITCHEN, "192.168.1.11")) +
+        group(LOUNGE,  memberAt(LOUNGE, "192.168.1.12")) +
+        group("RINCON_OFFICE01400", memberAt("RINCON_OFFICE01400", "10.0.0.250")));
+    uint8_t ips[8][4];
+    int n = party(xml, LIVING, ips, 8);
+    TEST_ASSERT_EQUAL_INT(2, n);
+    TEST_ASSERT_TRUE(ipIs(ips[0], 192, 168, 1, 12));
+    TEST_ASSERT_TRUE(ipIs(ips[1], 10, 0, 0, 250));
+}
+
+// The topology lowercases the coordinator; ours comes from the device
+// description in uppercase. Must still recognise our own group.
+void test_party_targets_coordinator_case(void) {
+    std::string xml = wrap(group(LIVING, memberAt(LIVING, "192.168.1.10")));
+    uint8_t ips[4][4];
+    TEST_ASSERT_EQUAL_INT(0, party(xml, LIVING, ips, 4));
+}
+
+// Stereo-pair second halves and Boosts are not joinable; satellites are not
+// members at all.
+void test_party_targets_skip_invisible_bridge_and_satellites(void) {
+    std::string xml = wrap(
+        group(LIVING, memberAt(LIVING, "192.168.1.10")) +
+        group(LOUNGE, memberAt(LOUNGE, "192.168.1.12") +
+                      memberAt("RINCON_PAIRB01400", "192.168.1.13", " Invisible=\"1\"")) +
+        group("RINCON_BOOST01400", memberAt("RINCON_BOOST01400", "192.168.1.14", " IsZoneBridge=\"1\"")) +
+        group(KITCHEN, member(KITCHEN, "Kitchen", 3)));
+    uint8_t ips[8][4];
+    int n = party(xml, LIVING, ips, 8);
+    TEST_ASSERT_EQUAL_INT(2, n);
+    TEST_ASSERT_TRUE(ipIs(ips[0], 192, 168, 1, 12));
+    TEST_ASSERT_TRUE(ipIs(ips[1], 192, 168, 1, 9));   // member()'s fixed address
+}
+
+// Garbage addresses are dropped, not half-parsed.
+void test_party_targets_bad_location(void) {
+    std::string xml = wrap(
+        group(LOUNGE, memberAt(LOUNGE, "192.168.1.300")) +
+        group(KITCHEN, memberAt(KITCHEN, "192.168.1")) +
+        group("RINCON_X01400", memberAt("RINCON_X01400", "speaker.local")));
+    uint8_t ips[8][4];
+    TEST_ASSERT_EQUAL_INT(0, party(xml, LIVING, ips, 8));
+}
+
+void test_party_targets_respect_limit_and_truncation(void) {
+    std::string groups;
+    char uuid[64], ip[32];
+    for (int i = 0; i < 10; i++) {
+        snprintf(uuid, sizeof(uuid), "RINCON_BBBB%02d01400", i);
+        snprintf(ip, sizeof(ip), "192.168.2.%d", i + 1);
+        groups += group(uuid, memberAt(uuid, ip));
+    }
+    uint8_t ips[4][4];
+    TEST_ASSERT_EQUAL_INT(4, party(wrap(groups), LIVING, ips, 4));
+
+    std::string cut = wrap(groups);
+    cut.resize(cut.size() / 2);
+    uint8_t more[16][4];
+    int n = party(cut, LIVING, more, 16);
+    TEST_ASSERT_TRUE(n >= 0 && n < 10);
+    TEST_ASSERT_EQUAL_INT(0, party("", LIVING, more, 16));
+}
+
+// ---- parseMemberAddrs: fill in the household after a fast boot ----
+
+static int members(const std::string& xml, MemberAddr* out, int max) {
+    static std::string buf;   // slices point into it
+    buf = xml;
+    size_t n = decodeInPlace(&buf[0], buf.size());
+    return parseMemberAddrs(buf.c_str(), n, out, max);
+}
+
+static bool sliceIs(const Slice& s, const char* uuid) {
+    return uuidEquals(s.ptr, s.len, uuid, cstrLen(uuid));
+}
+
+// Every visible member of every group, own group included, with its address.
+void test_member_addrs_all_groups(void) {
+    std::string xml = wrap(
+        group(LIVING, memberAt(LIVING, "192.168.1.10") + memberAt(KITCHEN, "192.168.1.11")) +
+        group(LOUNGE, memberAt(LOUNGE, "192.168.1.12")));
+    MemberAddr m[8];
+    TEST_ASSERT_EQUAL_INT(3, members(xml, m, 8));
+    TEST_ASSERT_TRUE(sliceIs(m[0].uuid, LIVING));
+    TEST_ASSERT_TRUE(ipIs(m[0].ip, 192, 168, 1, 10));
+    TEST_ASSERT_TRUE(sliceIs(m[1].uuid, KITCHEN));
+    TEST_ASSERT_TRUE(ipIs(m[1].ip, 192, 168, 1, 11));
+    TEST_ASSERT_TRUE(sliceIs(m[2].uuid, LOUNGE));
+    TEST_ASSERT_TRUE(ipIs(m[2].ip, 192, 168, 1, 12));
+}
+
+// Hidden stereo halves, Boosts, satellites and bad addresses are not speakers to add.
+void test_member_addrs_skip_hidden_bridge_satellites_bad(void) {
+    std::string xml = wrap(
+        group(LOUNGE, memberAt(LOUNGE, "192.168.1.12") +
+                      memberAt("RINCON_PAIRB01400", "192.168.1.13", " Invisible=\"1\"")) +
+        group("RINCON_BOOST01400", memberAt("RINCON_BOOST01400", "192.168.1.14", " IsZoneBridge=\"1\"")) +
+        group(KITCHEN, member(KITCHEN, "Kitchen", 3)) +
+        group("RINCON_X01400", memberAt("RINCON_X01400", "192.168.1.300")));
+    MemberAddr m[8];
+    TEST_ASSERT_EQUAL_INT(2, members(xml, m, 8));
+    TEST_ASSERT_TRUE(sliceIs(m[0].uuid, LOUNGE));
+    TEST_ASSERT_TRUE(sliceIs(m[1].uuid, KITCHEN));
+    TEST_ASSERT_TRUE(ipIs(m[1].ip, 192, 168, 1, 9));
+}
+
+void test_member_addrs_limit_and_truncation(void) {
+    std::string groups;
+    char uuid[64], ip[32];
+    for (int i = 0; i < 10; i++) {
+        snprintf(uuid, sizeof(uuid), "RINCON_CCCC%02d01400", i);
+        snprintf(ip, sizeof(ip), "192.168.3.%d", i + 1);
+        groups += group(uuid, memberAt(uuid, ip));
+    }
+    MemberAddr m[16];
+    TEST_ASSERT_EQUAL_INT(4, members(wrap(groups), m, 4));
+    std::string cut = wrap(groups);
+    cut.resize(cut.size() / 2);
+    int n = members(cut, m, 16);
+    TEST_ASSERT_TRUE(n >= 0 && n < 10);
+    TEST_ASSERT_EQUAL_INT(0, members("", m, 16));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
 
@@ -302,6 +453,16 @@ int main(int, char**) {
     RUN_TEST(test_truncated_response_is_safe);
     RUN_TEST(test_empty_input_is_safe);
     RUN_TEST(test_respects_buffer_limits);
+
+    RUN_TEST(test_party_targets_skip_own_group);
+    RUN_TEST(test_party_targets_coordinator_case);
+    RUN_TEST(test_party_targets_skip_invisible_bridge_and_satellites);
+    RUN_TEST(test_party_targets_bad_location);
+    RUN_TEST(test_party_targets_respect_limit_and_truncation);
+
+    RUN_TEST(test_member_addrs_all_groups);
+    RUN_TEST(test_member_addrs_skip_hidden_bridge_satellites_bad);
+    RUN_TEST(test_member_addrs_limit_and_truncation);
 
     return UNITY_END();
 }

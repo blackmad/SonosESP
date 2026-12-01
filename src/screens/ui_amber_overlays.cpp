@@ -376,17 +376,9 @@ static void ovBuildRooms(lv_obj_t* parent) {
     ambLabel(party, &font_icon_24, AMB_ACCENT, AMB_IC_GROUPS);
     ambLabel(party, &font_text_14, AMB_TEXT, "Party");
     lv_obj_add_event_cb(party, [](lv_event_t* e) {
-        // Fast boot restores only the selected speaker from cache, so with one
-        // known speaker there is nobody to join yet: scan first. Discovery runs
-        // on this (UI) task, like the Speakers and Groups scan buttons, and
-        // keeps the selected speaker by identity.
-        if (sonos.getDeviceCount() <= 1) {
-            lv_obj_t* btn = (lv_obj_t*)lv_event_get_target(e);
-            if (lv_obj_t* lbl = lv_obj_get_child(btn, 1)) lv_label_set_text(lbl, "Finding speakers...");
-            lv_refr_now(NULL);
-            sonos.discoverDevices();
-            if (lv_obj_t* lbl = lv_obj_get_child(btn, 1)) lv_label_set_text(lbl, "Party");
-        }
+        (void)e;
+        // Queued to the network task, which reads the speakers from the
+        // topology - no scan, nothing blocks here.
         sonos.partyMode();
         amberHideOverlay();
     }, LV_EVENT_CLICKED, NULL);

@@ -138,6 +138,9 @@ void amberBuildOverlays(lv_obj_t* screen);
 bool amberShowQueue(void);
 bool amberShowRooms(void);
 void amberHideOverlay(void);
+// NTS: a QR code for `url` on the Amber shelf (nullptr/"" hides it). Returns
+// false, doing nothing, when the Amber player is not the one built.
+bool amberShelfQr(const char* url);
 void amberRefreshQueue(void);   // no-op unless the queue drawer is open
 bool amberOverlayOpen(void);
 

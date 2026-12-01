@@ -75,15 +75,30 @@ static void scheduleAfterShow(int64_t end_epoch) {
 
 // One fetch. Returns true if the network was used (success or not).
 static bool fetchNow(int channel) {
-    // Would sdioPreWait() block? Defer instead: this runs on the polling task
-    // and every second spent here is a second without transport updates.
+    // Would sdioPreWait() block for long? Defer instead: this runs on the polling
+    // task and every second spent here is a second without transport updates.
+    //
+    // The 200ms general cooldown is NOT a reason to defer. The polling task
+    // calls us straight after its GetTransportInfo SOAP, so that check failed
+    // on nearly every cycle; a fetch only got through when a 5s retry happened
+    // to land after one of the loop's own 200ms pauses. The first fetch on
+    // tune-in worked (a station change adds such a pause), but the top-of-the-
+    // hour refresh could slip by many minutes. sdioPreWait() below waits the
+    // <=200ms out, the same pause the loop takes after any other extra request.
     const unsigned long now = millis();
     const bool busy =
         art_download_in_progress ||
-        (last_network_end_ms      && now - last_network_end_ms      < SDIO_GENERAL_COOLDOWN_MS) ||
         (last_https_end_ms        && now - last_https_end_ms        < SDIO_HTTPS_COOLDOWN_MS)   ||
         (last_art_download_end_ms && now - last_art_download_end_ms < SDIO_HTTPS_COOLDOWN_MS);
-    if (busy) { scheduleIn(NTS_BUSY_RETRY_MS); return false; }
+    if (busy) {
+        static uint32_t last_busy_log_ms = 0;
+        if (now - last_busy_log_ms > 30000) {
+            last_busy_log_ms = now;
+            Serial.println("[NTS] Fetch deferred - network busy (art/HTTPS cooldown)");
+        }
+        scheduleIn(NTS_BUSY_RETRY_MS);
+        return false;
+    }
 
     // TLS costs ~32KB DMA; artwork matters more than this does.
     if (heap_caps_get_free_size(MALLOC_CAP_DMA) < LYRICS_MIN_FREE_DMA) {
@@ -112,6 +127,8 @@ static bool fetchNow(int channel) {
     f_d["genres"][0]["value"] = true;
     f_d["moods"][0]["value"]  = true;
     f_d["media"]["picture_medium"] = true;
+    f_d["show_alias"]    = true;
+    f_d["episode_alias"] = true;
 
     NtsNowPlaying got = {};
     int64_t end_epoch = 0;
@@ -148,6 +165,19 @@ static bool fetchNow(int channel) {
                         nts::foldForPanel(d["location_long"] | "",   got.location,    sizeof(got.location));
                         nts::foldForPanel(d["description"] | "",     got.description, sizeof(got.description));
                         strlcpy(got.artUrl, d["media"]["picture_medium"] | "", sizeof(got.artUrl));
+                        // Links for the QR codes. Aliases are URL slugs already.
+                        const char* show_alias = d["show_alias"] | "";
+                        const char* ep_alias   = d["episode_alias"] | "";
+                        if (*show_alias) {
+                            snprintf(got.showUrl, sizeof(got.showUrl),
+                                     "https://www.nts.live/shows/%s", show_alias);
+                            if (*ep_alias)
+                                snprintf(got.episodeUrl, sizeof(got.episodeUrl),
+                                         "https://www.nts.live/shows/%s/episodes/%s",
+                                         show_alias, ep_alias);
+                            else
+                                strlcpy(got.episodeUrl, got.showUrl, sizeof(got.episodeUrl));
+                        }
 
                         // Tags: genres first (the more specific), then moods.
                         char raw[sizeof(got.tags)] = "";

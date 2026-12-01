@@ -28,6 +28,8 @@ struct NtsNowPlaying {
     char     description[400]; // the episode blurb, folded to renderable text
     char     slot[24];         // local time slot: "21:00-22:00"
     char     artUrl[200];      // 400x400 episode picture
+    char     showUrl[128];     // https://www.nts.live/shows/<show>  (short: on-screen QR)
+    char     episodeUrl[224];  // .../shows/<show>/episodes/<episode> (popup QR)
 };
 
 // Polling task, once per cycle with the current transport's URI, station name

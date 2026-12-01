@@ -151,6 +151,153 @@ inline int parseZoneGroups(const char* buf, size_t len,
 }
 
 // ---------------------------------------------------------------------------
+// parsePartyTargets
+// ---------------------------------------------------------------------------
+// Party mode: the speakers to join to the group led by `coord`, straight from
+// GetZoneGroupState, so the panel does not have to SSDP-scan first (a 15s scan
+// that has to run on the UI task). `buf` is decoded/lowercased as above.
+//
+// A target is any <ZoneGroupMember> outside coord's group, except:
+//   - invisible="1": the second half of a stereo pair. It plays whatever its
+//     partner plays, and the partner is its own visible member.
+//   - iszonebridge="1": a Boost/Bridge, which has no audio to group.
+// Satellites (sub, surrounds) are <Satellite> children, never members, so they
+// are skipped for free - same rule as parseZoneGroups().
+//
+// Each target's IPv4 address comes from its location="http://a.b.c.d:1400/..."
+// attribute; a member without a parseable one is skipped. Returns the count
+// written (never more than maxIps).
+namespace detail {
+inline size_t findIn(const char* buf, size_t from, size_t to, const char* needle) {
+    const size_t nlen = cstrLen(needle);
+    if (nlen == 0 || from >= to || to - from < nlen) return (size_t)-1;
+    for (size_t i = from; i + nlen <= to; i++) {
+        size_t j = 0;
+        while (j < nlen && buf[i + j] == needle[j]) j++;
+        if (j == nlen) return i;
+    }
+    return (size_t)-1;
+}
+
+// "a.b.c.d" at buf[p..end) -> ip[4]. Stops at the first character that is not
+// part of the quad (':' or '/' or '"').
+inline bool parseQuad(const char* buf, size_t p, size_t end, uint8_t ip[4]) {
+    for (int octet = 0; octet < 4; octet++) {
+        unsigned v = 0;
+        int digits = 0;
+        while (p < end && buf[p] >= '0' && buf[p] <= '9' && digits < 4) {
+            v = v * 10 + (unsigned)(buf[p] - '0');
+            p++; digits++;
+        }
+        if (digits == 0 || digits > 3 || v > 255) return false;
+        ip[octet] = (uint8_t)v;
+        if (octet < 3) {
+            if (p >= end || buf[p] != '.') return false;
+            p++;
+        } else if (p < end && buf[p] >= '0' && buf[p] <= '9') {
+            return false;
+        }
+    }
+    return true;
+}
+}  // namespace detail
+
+inline int parsePartyTargets(const char* buf, size_t len,
+                             const char* coord, size_t coordLen,
+                             uint8_t (*ips)[4], int maxIps) {
+    if (!buf || !coord || !ips || maxIps <= 0) return 0;
+    using detail::findIn;
+
+    int count = 0;
+    size_t scan = 0;
+    while (count < maxIps) {
+        size_t gs = findIn(buf, scan, len, "<zonegroup ");
+        if (gs == (size_t)-1) break;
+        size_t ge = findIn(buf, gs, len, "</zonegroup>");
+        if (ge == (size_t)-1) break;                 // truncated response
+        scan = ge + 12;
+
+        // The coordinator attribute sits on the <ZoneGroup> tag itself.
+        size_t tagEnd = gs;
+        while (tagEnd < ge && buf[tagEnd] != '>') tagEnd++;
+        size_t cs = findIn(buf, gs, tagEnd, "coordinator=\"");
+        if (cs == (size_t)-1) continue;
+        cs += 13;
+        size_t ce = cs;
+        while (ce < tagEnd && buf[ce] != '"') ce++;
+        if (uuidEquals(buf + cs, ce - cs, coord, coordLen)) continue;   // our own group
+
+        size_t ms = tagEnd;
+        while (count < maxIps) {
+            size_t mstart = findIn(buf, ms, ge, "<zonegroupmember ");
+            if (mstart == (size_t)-1) break;
+            size_t mend = mstart;
+            while (mend < ge && buf[mend] != '>') mend++;   // attributes end here
+            ms = mend;
+
+            if (findIn(buf, mstart, mend, " invisible=\"1\"")    != (size_t)-1) continue;
+            if (findIn(buf, mstart, mend, " iszonebridge=\"1\"") != (size_t)-1) continue;
+
+            size_t loc = findIn(buf, mstart, mend, " location=\"http://");
+            if (loc == (size_t)-1) continue;
+            if (detail::parseQuad(buf, loc + 18, mend, ips[count])) count++;
+        }
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------------------
+// parseMemberAddrs
+// ---------------------------------------------------------------------------
+// Every speaker in the household with its UUID and IPv4 address, so a fast boot
+// (which knows only the cached speaker) can fill in the rest from the one
+// GetZoneGroupState it already makes, instead of a 15s SSDP scan.
+//
+// Same member rules as parsePartyTargets: <ZoneGroupMember> elements only (so
+// satellites never count), skipping invisible="1" (hidden half of a stereo
+// pair) and iszonebridge="1" (Boost/Bridge). A member without a parseable
+// location is skipped. `buf` is decoded/lowercased, so uuids are lowercase.
+// Returns the count written (never more than maxOut).
+struct MemberAddr {
+    Slice   uuid;
+    uint8_t ip[4];
+};
+
+inline int parseMemberAddrs(const char* buf, size_t len, MemberAddr* out, int maxOut) {
+    if (!buf || !out || maxOut <= 0) return 0;
+    using detail::findIn;
+
+    int count = 0;
+    size_t scan = 0;
+    while (count < maxOut) {
+        size_t mstart = findIn(buf, scan, len, "<zonegroupmember ");
+        if (mstart == (size_t)-1) break;
+        size_t mend = mstart;
+        while (mend < len && buf[mend] != '>') mend++;
+        if (mend >= len) break;                       // truncated response
+        scan = mend;
+
+        if (findIn(buf, mstart, mend, " invisible=\"1\"")    != (size_t)-1) continue;
+        if (findIn(buf, mstart, mend, " iszonebridge=\"1\"") != (size_t)-1) continue;
+
+        size_t us = findIn(buf, mstart, mend, " uuid=\"");
+        if (us == (size_t)-1) continue;
+        us += 7;
+        size_t ue = us;
+        while (ue < mend && buf[ue] != '"') ue++;
+        if (ue <= us) continue;
+
+        size_t loc = findIn(buf, mstart, mend, " location=\"http://");
+        if (loc == (size_t)-1) continue;
+        if (!detail::parseQuad(buf, loc + 18, mend, out[count].ip)) continue;
+        out[count].uuid.ptr = buf + us;
+        out[count].uuid.len = (uint16_t)(ue - us);
+        count++;
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------------------
 // decodeInPlace
 // ---------------------------------------------------------------------------
 // The ZoneGroupState payload arrives entity-encoded inside the SOAP body.

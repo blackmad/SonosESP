@@ -66,22 +66,32 @@ static void ntsModalOpen(void) {
     lv_obj_add_flag(nts_modal, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(nts_modal, ntsModalClose, LV_EVENT_CLICKED, NULL);
 
+    // Text column on the left (scrolls), QR code for the episode on the right.
     lv_obj_t* card = lv_obj_create(nts_modal);
-    lv_obj_set_size(card, LV_PCT(84), LV_PCT(76));
+    lv_obj_set_size(card, LV_PCT(88), LV_PCT(80));
     lv_obj_center(card);
     lv_obj_set_style_bg_color(card, COL_CARD, 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(card, 0, 0);
     lv_obj_set_style_radius(card, SMIN(16), 0);
     lv_obj_set_style_pad_all(card, SMIN(24), 0);
-    lv_obj_set_style_pad_row(card, SY(12), 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_scroll_dir(card, LV_DIR_VER);
-    // Tapping the card closes too (CLICKED fires after a press with no scroll
-    // drag), so there is no small target to hunt for.
+    lv_obj_set_style_pad_column(card, SX(24), 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(card, false);
+    // Tapping the card closes too, so there is no small target to hunt for.
     lv_obj_add_event_cb(card, ntsModalClose, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_t* title = lv_label_create(card);
+    lv_obj_t* text = lv_obj_create(card);
+    lv_obj_remove_style_all(text);
+    lv_obj_set_height(text, LV_PCT(100));
+    lv_obj_set_flex_grow(text, 1);
+    lv_obj_set_style_pad_row(text, SY(12), 0);
+    lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(text, LV_DIR_VER);
+    lv_obj_add_flag(text, LV_OBJ_FLAG_EVENT_BUBBLE);   // a tap still closes
+
+    lv_obj_t* title = lv_label_create(text);
     lv_obj_set_width(title, LV_PCT(100));
     lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
     lv_label_set_text(title, nts.title);
@@ -91,7 +101,7 @@ static void ntsModalOpen(void) {
     if (nts.tags[0] || nts.slot[0]) {
         char meta[160];
         snprintf(meta, sizeof(meta), "%s%s%s", nts.slot, (nts.slot[0] && nts.tags[0]) ? "  ·  " : "", nts.tags);
-        lv_obj_t* l = lv_label_create(card);
+        lv_obj_t* l = lv_label_create(text);
         lv_obj_set_width(l, LV_PCT(100));
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_label_set_text(l, meta);
@@ -99,13 +109,43 @@ static void ntsModalOpen(void) {
         lv_obj_set_style_text_color(l, COL_TEXT2, 0);
     }
 
-    lv_obj_t* body = lv_label_create(card);
+    lv_obj_t* body = lv_label_create(text);
     lv_obj_set_width(body, LV_PCT(100));
     lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
     lv_label_set_text(body, nts.description);
     lv_obj_set_style_text_font(body, &font_text_16, 0);
     lv_obj_set_style_text_color(body, COL_TEXT, 0);
     lv_obj_set_style_text_line_space(body, SY(4), 0);
+
+    if (nts.episodeUrl[0]) {
+        lv_obj_t* col = lv_obj_create(card);
+        lv_obj_remove_style_all(col);
+        lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(col, SY(8), 0);
+        lv_obj_add_flag(col, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+        const int qr = SMIN(220);
+        lv_obj_t* box = lv_obj_create(col);
+        lv_obj_remove_style_all(box);
+        lv_obj_set_size(box, qr, qr);
+        lv_obj_set_style_bg_color(box, lv_color_hex(0xEDE9E1), 0);
+        lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(box, SMIN(10), 0);
+        lv_obj_add_flag(box, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_t* code = lv_qrcode_create(box);
+        lv_qrcode_set_size(code, qr - 2 * SMIN(10));
+        lv_qrcode_set_dark_color(code, lv_color_hex(0x000000));
+        lv_qrcode_set_light_color(code, lv_color_hex(0xEDE9E1));
+        lv_qrcode_update(code, nts.episodeUrl, strlen(nts.episodeUrl));
+        lv_obj_center(code);
+
+        lv_obj_t* cap = lv_label_create(col);
+        lv_label_set_text(cap, "This episode on nts.live");
+        lv_obj_set_style_text_font(cap, &font_text_14, 0);
+        lv_obj_set_style_text_color(cap, COL_TEXT2, 0);
+    }
 }
 
 static void ntsDescClicked(lv_event_t* e) {
@@ -232,7 +272,7 @@ void updateRadioModeUI() {
     bool isRadio = dev->isRadioStation;
     setRadioMode(isRadio);
 
-    if (!isRadio) { ntsDescApply(false); return; }
+    if (!isRadio) { ntsDescApply(false); amberShelfQr(nullptr); return; }
 
     // For radio: Use radioStationName for title if available
     // The currentTrack field may contain current song from streamContent
@@ -326,6 +366,8 @@ void updateRadioModeUI() {
     setHiddenIfChanged(lbl_next_title,  !nts);
     setHiddenIfChanged(lbl_next_artist, !nts || !nts_now.description[0]);
     ntsDescApply(nts && nts_now.description[0]);
+    // Amber only (a no-op elsewhere): a QR code for the show on the shelf.
+    amberShelfQr(nts ? nts_now.showUrl : nullptr);
 
     // Update UI labels
     static String last_displayed_title = "";

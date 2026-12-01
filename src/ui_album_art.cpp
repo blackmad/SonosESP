@@ -804,8 +804,18 @@ static DecodeResult decodeToRGB565(uint8_t* buf, size_t len, bool isJPEG, bool i
 // ── Scale decoded pixels to 420×420 and push to display ───────────────────────
 static void displayArt(const DecodeResult& dec, const char* url) {
     memset(art_temp_buffer, 0, ART_PX * ART_PX * 2);
-    Serial.printf("[ART] Bilinear scaling %dx%d -> 420x420 (stride=%d)\n", dec.w, dec.h, dec.stride);
-    scaleImageBilinear(dec.pixels, dec.w, dec.h, dec.stride, art_temp_buffer, ART_PX, ART_PX);
+    // Center-crop to a square first, so non-square art is cropped, not
+    // squashed. Album covers are square already (no-op); NTS show pictures are
+    // not, despite the "400x400" in their URLs - that is a fit-within box, and
+    // they come back 400x224, 300x400 and so on. Same crop as the Favorites
+    // tiles. The stride stays the full row width, so the offset alone selects
+    // the window.
+    const int side = min(dec.w, dec.h);
+    const int ox = (dec.w - side) / 2, oy = (dec.h - side) / 2;
+    Serial.printf("[ART] Bilinear scaling %dx%d (crop %d at %d,%d) -> 420x420 (stride=%d)\n",
+                  dec.w, dec.h, side, ox, oy, dec.stride);
+    scaleImageBilinear(dec.pixels + (size_t)oy * dec.stride + ox, side, side, dec.stride,
+                       art_temp_buffer, ART_PX, ART_PX);
     Serial.println("[ART] Scaling complete");
 
     sampleDominantColor(art_temp_buffer, ART_PX, ART_PX);

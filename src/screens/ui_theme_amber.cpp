@@ -52,7 +52,7 @@
 
 #define AP_HEAD_Y     18
 #define AP_HEAD_H     44
-#define AP_PILL_W     210                  // room pill in the header
+#define AP_PILL_W     190                  // room pill; ends 12 short of the Party chip
 // 80, not 92 (issue #159 -> #151). The artist line sat 22px above a title
 // whose font is 35px tall, leaving 7px of real clearance on the 4" - and LVGL
 // leaves a LONG_DOT label's TOP unclipped by design ("extra draw area to not
@@ -78,6 +78,10 @@
 #define AP_VOL_Y      404
 
 static lv_obj_t* ap_shelf_next = nullptr;   // the "NEXT" block
+static lv_obj_t* ap_next_rule  = nullptr;   // the hairline after "NEXT"
+static lv_obj_t* ap_shelf_qr_box = nullptr; // NTS: light card holding the QR
+static lv_obj_t* ap_shelf_qr   = nullptr;
+static char      ap_qr_url[128] = "";      // what ap_shelf_qr encodes
 static lv_obj_t* ap_lyric_slot = nullptr;   // the lyrics overlay's wrapper
 static lv_obj_t* ap_lyric_cur  = nullptr;   // the current line, auto-fitted
 static lv_timer_t* ap_shelf_timer = nullptr;
@@ -268,8 +272,63 @@ static void spFitLyric(lv_obj_t* lbl, const char* text) {
 static void ap_screen_deleted(lv_event_t*) {
     if (ap_shelf_timer) { lv_timer_delete(ap_shelf_timer); ap_shelf_timer = nullptr; }
     ap_shelf_next = nullptr;
+    ap_next_rule  = nullptr;
+    ap_shelf_qr_box = nullptr;
+    ap_shelf_qr   = nullptr;
+    ap_qr_url[0]  = '\0';
     ap_lyric_slot = nullptr;
     ap_lyric_cur  = nullptr;
+}
+
+// ── NTS QR code on the shelf ────────────────────────────────────────────────
+// While NTS is on air the shelf is the ON AIR card; this puts a QR code for the
+// show's nts.live page at its right edge and narrows the text to make room.
+// The shelf is 136px tall on the 4", so the code gets ~104px: the show URL
+// (shorter than the episode's) keeps it to 29 modules at 3px each, which a
+// phone reads from a hand's length. The tap-to-open popup carries a bigger
+// one for the full episode link.
+bool amberShelfQr(const char* url) {
+    if (!ap_shelf_next) return false;
+    const bool show = url && *url;
+    const int  shelf_w = AP_ART - AP_SHELF_PAD * 2;    // 304
+    const int  box     = AP_SHELF_H - 20;              // 116: light card
+    const int  pad     = 6;                            // quiet zone inside it
+    const int  text_w  = show ? shelf_w - box - 14 : shelf_w;
+
+    if (show && !ap_shelf_qr) {
+        ap_shelf_qr_box = lv_obj_create(ap_shelf_next);
+        lv_obj_remove_style_all(ap_shelf_qr_box);
+        lv_obj_set_size(ap_shelf_qr_box, SMIN(box), SMIN(box));
+        lv_obj_set_pos(ap_shelf_qr_box, SX(AP_ART - AP_SHELF_PAD) - SMIN(box),
+                       (SY(AP_SHELF_H) - SMIN(box)) / 2);
+        lv_obj_set_style_bg_color(ap_shelf_qr_box, lv_color_hex(0xEDE9E1), 0);
+        lv_obj_set_style_bg_opa(ap_shelf_qr_box, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(ap_shelf_qr_box, SMIN(8), 0);
+        lv_obj_set_scrollable(ap_shelf_qr_box, false);
+        lv_obj_remove_flag(ap_shelf_qr_box, LV_OBJ_FLAG_CLICKABLE);
+
+        ap_shelf_qr = lv_qrcode_create(ap_shelf_qr_box);
+        lv_qrcode_set_size(ap_shelf_qr, SMIN(box) - 2 * SMIN(pad));
+        lv_qrcode_set_dark_color(ap_shelf_qr, lv_color_hex(0x000000));
+        lv_qrcode_set_light_color(ap_shelf_qr, lv_color_hex(0xEDE9E1));
+        lv_obj_center(ap_shelf_qr);
+        ap_qr_url[0] = '\0';
+    }
+    if (show && strcmp(url, ap_qr_url) != 0) {
+        lv_qrcode_update(ap_shelf_qr, url, strlen(url));
+        strlcpy(ap_qr_url, url, sizeof(ap_qr_url));
+    }
+    if (ap_shelf_qr_box) lv_obj_set_hidden(ap_shelf_qr_box, !show);
+
+    // Text beside it. Only on a change, so this costs nothing per tick.
+    static int last_w = -1;
+    if (text_w != last_w || (lbl_next_title && lv_obj_get_width(lbl_next_title) != SX(text_w))) {
+        last_w = text_w;
+        if (lbl_next_title)  lv_obj_set_width(lbl_next_title,  SX(text_w));
+        if (lbl_next_artist) lv_obj_set_width(lbl_next_artist, SX(text_w));
+        if (ap_next_rule)    lv_obj_set_width(ap_next_rule,    SX(text_w - 60));
+    }
+    return true;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -447,8 +506,8 @@ void buildAmberPlayer() {
     lbl_next_header = ambCaption(ap_shelf_next, AMB_TEXT3, "NEXT", 3);
     lv_obj_set_pos(lbl_next_header, SX(AP_SHELF_PAD), SY(22));
 
-    lv_obj_t* next_rule = ambRect(ap_shelf_next, shelf_w - 60, 1, AMB_LINE);
-    lv_obj_set_pos(next_rule, SX(AP_SHELF_PAD + 52), SY(28));
+    ap_next_rule = ambRect(ap_shelf_next, shelf_w - 60, 1, AMB_LINE);
+    lv_obj_set_pos(ap_next_rule, SX(AP_SHELF_PAD + 52), SY(28));
 
     // Height bounded and scrolling, for the same two reasons as the track
     // labels above: DOT with an unbounded height wraps instead of truncating,
@@ -703,10 +762,17 @@ void buildAmberPlayer() {
     lv_obj_set_style_text_font(chev, &font_icon_16, 0);
     lv_obj_set_style_text_color(chev, AMB_TEXT3, 0);
 
-    // Favorites / queue / settings, right-aligned in that order. (No LRC
+    // Party / favorites / queue / settings, right-aligned in that order. (No LRC
     // lyrics-indicator chip: btn_lyrics stays NULL, which updateLyricsStatus()
     // already handles.)
     const int chip = AP_HEAD_H, gap = 10;
+    // Party mode: one tap groups every speaker with this room. Queued to the
+    // network task, so the tap returns at once; the room pill picks up the new
+    // group when the topology refresh lands.
+    lv_obj_t* party = roundBtn(panel_right, AMB_IC_GROUPS, &font_icon_24,
+                               AP_RIGHT - chip * 4 - gap * 3, AP_HEAD_Y, chip,
+                               [](lv_event_t* e) { (void)e; sonos.partyMode(); }, true, AMB_TEXT2);
+    lv_obj_set_ext_click_area(party, 5);   // 10px gap to the star: 5 a side
     lv_obj_t* fav = roundBtn(panel_right, AMB_IC_STAR, &font_icon_24,
                              AP_RIGHT - chip * 3 - gap * 2, AP_HEAD_Y, chip,
                              [](lv_event_t* e) { (void)e; openFavorites(); }, true, AMB_TEXT2);
@@ -875,9 +941,8 @@ void buildAmberPlayer() {
         lv_obj_t* bat = batteryBadgeCreate(row, BATTERY_BADGE_CURRENT);
         lv_obj_align(bat, LV_ALIGN_LEFT_MID, 0, 0);
 
-        // Shared with Classic and Immersive (ui_sleep_button.cpp): one
-        // implementation of the countdown, its colours and its tap target.
-        lv_obj_align(sleepButtonCreate(row, SLEEP_BTN_PILL), LV_ALIGN_RIGHT_MID, 0, 0);
+        // No sleep-timer button: removed as unused. The timer itself still
+        // works from the Sonos app, and ui_sleep_button.cpp is left in place.
     }
 
     // ── Overlays ────────────────────────────────────────────────────────────
