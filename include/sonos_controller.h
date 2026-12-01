@@ -33,7 +33,8 @@ typedef enum {
     CMD_SET_DEVICE_VOLUME,   // value = level, value2 = device index
     CMD_CLEAR_QUEUE,
     CMD_SET_SLEEP_TIMER,     // value = seconds; 0 turns the timer off (issue #173)
-    CMD_PARTY_MODE           // join every known speaker to the selected room's group
+    CMD_PARTY_MODE,          // join every known speaker to the selected room's group
+    CMD_ADOPT_ROOMS          // add the rooms a fast boot does not know (network task)
 } SonosCommand_e;
 
 typedef struct {
@@ -140,6 +141,10 @@ private:
     // True while discoverDevices() rewrites devices[] (issue #165). The battery
     // poll on the polling task reads the list and has to stay out meanwhile.
     volatile bool discovering = false;
+    volatile bool rooms_adopted = false;   // set by runAdoptRooms() once every topology room is known
+  public:
+    volatile bool topologyStale = true;    // polling task re-reads grouping next cycle (set on room select)
+  private:
 
     // Sleep timer (issue #173). The speaker holds the countdown; these hold the
     // last reading of it. Written by the Sonos tasks, read by the UI - each a
@@ -204,6 +209,9 @@ private:
     // that persist the flag must check this, or one timed-out 3s fetch is cached
     // as "this speaker has no line-in" for good.
     bool getRoomName(SonosDevice* dev);
+    // Device description into locals (name, RINCON, line-in); publishes nothing.
+    // 1 = parsed, 0 = fetched without a room name, -1 = not fetched.
+    int fetchDescription(IPAddress ip, String& roomName, String& rincon, bool& hasLineIn);
     int fetchTopologyCoordinators(IPAddress ip, String* coordinatorRINCONs, int maxCount);
     bool fetchDevicePlayingState(SonosDevice* dev);
     int timeToSeconds(const String& time);
@@ -353,12 +361,17 @@ public:
     // updateGroupInfo() costs one GetMediaInfo per device (N SOAPs, 50ms apart); this
     // costs one, and is authoritative rather than inferred from transport URIs.
     // Throttled internally — call it freely. Returns true if the topology was parsed.
-    bool refreshGroupTopology(bool force = false);
+    // `keep`, if given, receives the decoded (lowercased) response and `keepLen`
+    // its length, so a caller that needs the topology too (party mode) does not
+    // download it a second time.
+    bool refreshGroupTopology(bool force = false, String* keep = nullptr, size_t* keepLen = nullptr);
 
-    // Add every speaker the topology lists that devices[] does not have yet
-    // (a fast boot knows only the cached speaker). `buf` is the decoded
-    // GetZoneGroupState. Fetches each new speaker's room name. Returns the count added.
-    int adoptTopologyMembers(const char* buf, size_t len);
+    // Fast boot knows only the cached speaker. Queues CMD_ADOPT_ROOMS, which adds
+    // every other room from GetZoneGroupState on the network task. Polling task
+    // calls this until roomsAdopted() is true.
+    void requestAdoptRooms();
+    bool roomsAdopted() const { return rooms_adopted; }
+    void runAdoptRooms();   // network task: does the work requestAdoptRooms() queues
 
     // Compare two RINCON UUIDs. ALWAYS use this instead of ==; RINCON case is not
     // stable across the sources we read it from, and a case-sensitive compare is what

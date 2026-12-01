@@ -260,6 +260,8 @@ inline int parsePartyTargets(const char* buf, size_t len,
 // Returns the count written (never more than maxOut).
 struct MemberAddr {
     Slice   uuid;
+    Slice   name;    // ZoneName, lowercase; empty if absent. Both halves of a
+                     // stereo pair share it, so it identifies the room.
     uint8_t ip[4];
 };
 
@@ -292,6 +294,16 @@ inline int parseMemberAddrs(const char* buf, size_t len, MemberAddr* out, int ma
         if (!detail::parseQuad(buf, loc + 18, mend, out[count].ip)) continue;
         out[count].uuid.ptr = buf + us;
         out[count].uuid.len = (uint16_t)(ue - us);
+        out[count].name.ptr = buf + mend;
+        out[count].name.len = 0;
+        size_t zs = findIn(buf, mstart, mend, " zonename=\"");
+        if (zs != (size_t)-1) {
+            zs += 11;
+            size_t ze = zs;
+            while (ze < mend && buf[ze] != '"') ze++;
+            out[count].name.ptr = buf + zs;
+            out[count].name.len = (uint16_t)(ze - zs);
+        }
         count++;
     }
     return count;

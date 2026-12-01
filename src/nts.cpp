@@ -130,7 +130,11 @@ static bool fetchNow(int channel) {
     f_d["show_alias"]    = true;
     f_d["episode_alias"] = true;
 
-    NtsNowPlaying got = {};
+    // static, not stack: ~1.3KB, and this runs on the polling task's 6KB stack
+    // beside WiFiClientSecure, HTTPClient and a JsonDocument mid-TLS. Only the
+    // polling task calls fetchNow().
+    static NtsNowPlaying got;
+    got = NtsNowPlaying{};
     int64_t end_epoch = 0;
     bool ok = false;
 
@@ -168,15 +172,21 @@ static bool fetchNow(int channel) {
                         // Links for the QR codes. Aliases are URL slugs already.
                         const char* show_alias = d["show_alias"] | "";
                         const char* ep_alias   = d["episode_alias"] | "";
+                        // A link cut short to fit would encode a QR code that opens
+                        // a 404, so one that does not fit is left empty, which
+                        // hides that QR code.
                         if (*show_alias) {
-                            snprintf(got.showUrl, sizeof(got.showUrl),
-                                     "https://www.nts.live/shows/%s", show_alias);
-                            if (*ep_alias)
-                                snprintf(got.episodeUrl, sizeof(got.episodeUrl),
-                                         "https://www.nts.live/shows/%s/episodes/%s",
-                                         show_alias, ep_alias);
-                            else
+                            int w = snprintf(got.showUrl, sizeof(got.showUrl),
+                                             "https://www.nts.live/shows/%s", show_alias);
+                            if (w < 0 || w >= (int)sizeof(got.showUrl)) got.showUrl[0] = '\0';
+                            if (*ep_alias) {
+                                w = snprintf(got.episodeUrl, sizeof(got.episodeUrl),
+                                             "https://www.nts.live/shows/%s/episodes/%s",
+                                             show_alias, ep_alias);
+                                if (w < 0 || w >= (int)sizeof(got.episodeUrl)) got.episodeUrl[0] = '\0';
+                            } else {
                                 strlcpy(got.episodeUrl, got.showUrl, sizeof(got.episodeUrl));
+                            }
                         }
 
                         // Tags: genres first (the more specific), then moods.

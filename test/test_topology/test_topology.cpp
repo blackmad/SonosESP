@@ -392,6 +392,8 @@ void test_member_addrs_all_groups(void) {
     TEST_ASSERT_EQUAL_INT(3, members(xml, m, 8));
     TEST_ASSERT_TRUE(sliceIs(m[0].uuid, LIVING));
     TEST_ASSERT_TRUE(ipIs(m[0].ip, 192, 168, 1, 10));
+    TEST_ASSERT_EQUAL_INT(4, m[0].name.len);                 // memberAt()'s "Room", lowercased
+    TEST_ASSERT_EQUAL_INT(0, strncmp(m[0].name.ptr, "room", 4));
     TEST_ASSERT_TRUE(sliceIs(m[1].uuid, KITCHEN));
     TEST_ASSERT_TRUE(ipIs(m[1].ip, 192, 168, 1, 11));
     TEST_ASSERT_TRUE(sliceIs(m[2].uuid, LOUNGE));

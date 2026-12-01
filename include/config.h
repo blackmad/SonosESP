@@ -309,6 +309,7 @@
 #define POLL_VOLUME_MODULO      5       // Volume every 1.5s (5 * 300ms)
 #define POLL_TRANSPORT_MODULO   10      // Transport settings every 3s
 #define POLL_QUEUE_MODULO       200     // Queue every 60s (was 100/30s — halved to reduce DMA pressure)
+#define POLL_TOPOLOGY_MODULO    100     // Group topology every ~30s (and on room select)
 #define POLL_MEDIA_INFO_MODULO  50      // Radio station info every 15s
 #define POLL_BASE_INTERVAL_MS   300     // Base polling interval
 
@@ -633,6 +634,7 @@
                                             // (lyrics TLS active), abort is skipped and task waits for release instead
                                             // of triggering WiFi stop. See ui_album_art.cpp DMA abort block.
 #define LYRICS_MIN_FREE_DMA         55000   // Min DMA before lyrics HTTPS fetch. mbedTLS AES fragmentation failure
+#define ADOPT_MIN_FREE_DMA          30000   // Min DMA before each plain-HTTP room description fetch in runAdoptRooms()
                                             // confirmed at 44-48KB total free (contiguous alloc fails even with enough
                                             // total DMA). 55KB = 48KB crash floor + 7KB margin.
                                             // When lyrics fires at 55-70KB DMA, TLS consumes ~44KB → DMA dips to

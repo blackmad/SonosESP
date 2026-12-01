@@ -151,6 +151,10 @@ void SonosController::selectDevice(int index) {
         currentDeviceIndex = index;
         devices[index].connected = true;
         sleepPollNow = true;   // the sleep timer reading was for the old room (issue #173)
+        // Grouping decides which speaker gets this room's commands
+        // (transportTarget). If it changed in the Sonos app since our last
+        // read, a stale copy sends them to the old group's coordinator.
+        topologyStale = true;
         Serial.printf("[SONOS] Selected: %s\n", devices[index].ip.toString().c_str());
 
         // Cache the selected device for fast boot next time
@@ -620,8 +624,11 @@ void SonosController::partyMode() {
 // writes NVS). Speakers we never discovered are addressed through a scratch
 // SonosDevice that only carries their IP.
 void SonosController::runPartyMode() {
-    // Fresh topology, so transportTarget() names the right coordinator.
-    refreshGroupTopology(/*force=*/true);
+    // Fresh topology, so transportTarget() names the right coordinator. The same
+    // response feeds parsePartyTargets below: one download, not two.
+    String resp;
+    size_t declen = 0;
+    refreshGroupTopology(/*force=*/true, &resp, &declen);
     SonosDevice* coord = transportTarget();
     if (!coord) return;
 
@@ -635,12 +642,10 @@ void SonosController::runPartyMode() {
         return;
     }
 
-    String resp = sendSOAP(coord, "ZoneGroupTopology", "GetZoneGroupState", "");
-    if (resp.length() == 0) {
+    if (resp.length() == 0 || declen == 0) {
         Serial.println("[GROUP] Party mode: GetZoneGroupState failed");
         return;
     }
-    size_t declen = sonos_topology::decodeInPlace(&resp[0], resp.length());
     static uint8_t ips[MAX_SONOS_DEVICES][4];   // network task only
     const int n = sonos_topology::parsePartyTargets(resp.c_str(), declen,
                                                     lead.c_str(), lead.length(),
@@ -2177,6 +2182,10 @@ void SonosController::processCommand(CommandRequest_t* cmd) {
             runPartyMode();
             break;
 
+        case CMD_ADOPT_ROOMS:
+            runAdoptRooms();
+            break;
+
         case CMD_UPDATE_QUEUE: {
             // Triggered by the queue screen refresh button — runs here in the network task,
             // NOT on the UI/mainAppTask thread, so SDIO cooldowns and mutex are handled properly.
@@ -2505,13 +2514,19 @@ void SonosController::pollingTaskFunction(void* param) {
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
 
-            // Rooms: a fast boot knows only the cached speaker, and the topology
-            // was otherwise first read on a volume change or the Groups screen.
-            // Read it once early (it adopts every other room - see
-            // adoptTopologyMembers()) and retry every ~15s until it parses.
-            static bool topology_seeded = false;
-            if (!topology_seeded && tick % POLL_MEDIA_INFO_MODULO == 3) {   // ~1s in, then every ~15s
-                topology_seeded = ctrl->refreshGroupTopology(/*force=*/true);
+            // Rooms: a fast boot knows only the cached speaker. Ask the network
+            // task to add the rest from the topology (runAdoptRooms), ~1s in and
+            // every ~15s until it has them all. Queues a command; no work here.
+            if (!ctrl->roomsAdopted() && tick % POLL_MEDIA_INFO_MODULO == 3)
+                ctrl->requestAdoptRooms();
+
+            // Grouping: re-read when a room is picked and every ~30s. It was
+            // read only on volume changes, so after rooms were ungrouped in the
+            // Sonos app the panel kept sending a room's play/pause and showing
+            // the track of its OLD group's coordinator. One ~7KB SOAP.
+            if (ctrl->topologyStale || tick % POLL_TOPOLOGY_MODULO == 7) {
+                ctrl->topologyStale = false;
+                ctrl->refreshGroupTopology(/*force=*/true);
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
 
@@ -2912,7 +2927,7 @@ String SonosController::canonicalUuid(const String& uuid) {
 //
 // so coordinator, membership and member count all come from one SOAP.
 // ============================================================================
-bool SonosController::refreshGroupTopology(bool force) {
+bool SonosController::refreshGroupTopology(bool force, String* keep, size_t* keepLen) {
     if (!devices || deviceCount == 0) return false;
 
     // Throttle: topology changes are rare and a stale read is harmless, but this can
@@ -3025,18 +3040,11 @@ bool SonosController::refreshGroupTopology(bool force) {
     }
     xSemaphoreGive(deviceMutex);
 
-    // A fast boot loads only the cached speaker, so every other room shows up
-    // here as unmatched and the Rooms list held just that one until a manual
-    // scan. The same response has each member's address: adopt them, then
-    // parse once more so the new rooms get their group membership.
-    static bool s_adopting = false;
-    if (unmatched > 0 && !s_adopting && adoptTopologyMembers(resp.c_str(), declen) > 0) {
-        s_adopting = true;
-        const bool ok = refreshGroupTopology(/*force=*/true);
-        s_adopting = false;
-        return ok;
-    }
+    // Unmatched members are rooms a fast boot has not met yet; runAdoptRooms()
+    // adds them (network task, queued from the polling task) rather than doing
+    // HTTP here, because this runs on the UI task too.
 
+    if (keep) { *keep = resp; if (keepLen) *keepLen = declen; }
     last_refresh_ms = millis();
     Serial.printf("[GROUP] Topology refreshed: %d group(s) across %d known device(s)%s\n",
                   groups, deviceCount,
@@ -3045,66 +3053,131 @@ bool SonosController::refreshGroupTopology(bool force) {
     return groups > 0;
 }
 
-int SonosController::adoptTopologyMembers(const char* buf, size_t len) {
-    // static: same stack-pressure reasoning as refreshGroupTopology()'s arrays.
-    // Only called from refreshGroupTopology(), never re-entrantly.
-    static sonos_topology::MemberAddr s_addrs[MAX_SONOS_DEVICES];
-    const int n = sonos_topology::parseMemberAddrs(buf, len, s_addrs, MAX_SONOS_DEVICES);
+static volatile bool s_adopt_queued = false;   // one CMD_ADOPT_ROOMS in flight at most
 
-    int added = 0;
+void SonosController::requestAdoptRooms() {
+    if (rooms_adopted || s_adopt_queued) return;
+    CommandRequest_t cmd = { CMD_ADOPT_ROOMS, 0, 0 };
+    if (xQueueSend(commandQueue, &cmd, 0) == pdTRUE) s_adopt_queued = true;
+}
+
+// Add every room GetZoneGroupState lists that devices[] does not have yet. A
+// fast boot loads only the cached speaker, so without this the Rooms list held
+// one room until a manual scan.
+//
+// Network task only (queued by requestAdoptRooms()): it makes one HTTP request
+// per new room, which must not run on the UI task, and the polling task's stack
+// is tight. Shape, from the code review:
+//   - the response is parsed into fixed-size copies and freed BEFORE any
+//     per-room request, so the tens-of-KB topology is not held meanwhile;
+//   - each room's description is fetched into locals and the room is
+//     published complete (name, RINCON, line-in) under deviceMutex, after
+//     re-checking it is still unknown - so a concurrent scan cannot be
+//     overwritten and the Rooms list never shows a bare IP;
+//   - a stereo pair or home-theatre room is recognised by its room name, so
+//     whichever half the cache held, the room is not added twice;
+//   - it backs off while a scan runs or DMA is short, and retries later.
+void SonosController::runAdoptRooms() {
+    s_adopt_queued = false;
+    if (rooms_adopted || discovering || !devices || deviceCount == 0) return;
+
+    struct Room { char uuid[40]; char name[48]; uint8_t ip[4]; };
+    static Room rooms[MAX_SONOS_DEVICES];                       // network task only
+    static sonos_topology::MemberAddr addrs[MAX_SONOS_DEVICES];
+    int n = 0;
+    {
+        String resp = sendSOAP("ZoneGroupTopology", "GetZoneGroupState", "");
+        if (resp.length() == 0) return;                          // retried by the poll
+        const size_t declen = sonos_topology::decodeInPlace(&resp[0], resp.length());
+        n = sonos_topology::parseMemberAddrs(resp.c_str(), declen, addrs, MAX_SONOS_DEVICES);
+        for (int a = 0; a < n; a++) {
+            Room& r = rooms[a];
+            size_t ul = addrs[a].uuid.len < sizeof(r.uuid) - 1 ? addrs[a].uuid.len : sizeof(r.uuid) - 1;
+            for (size_t k = 0; k < ul; k++) {                   // RINCONs are uppercase hex
+                char c = addrs[a].uuid.ptr[k];
+                r.uuid[k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+            }
+            r.uuid[ul] = '\0';
+            size_t nl = addrs[a].name.len < sizeof(r.name) - 1 ? addrs[a].name.len : sizeof(r.name) - 1;
+            memcpy(r.name, addrs[a].name.ptr, nl);
+            r.name[nl] = '\0';
+            memcpy(r.ip, addrs[a].ip, 4);
+        }
+    }   // resp freed here
+
+    // Known = same address (either half of a pair), same RINCON, or same room.
+    auto known = [&](const Room& r, IPAddress ip) {
+        for (int i = 0; i < deviceCount; i++) {
+            const SonosDevice& d = devices[i];
+            if (d.ip == ip || d.pairIP == ip) return true;
+            if (uuidEquals(d.rinconID, String(r.uuid))) return true;
+            if (r.name[0] && d.roomName.equalsIgnoreCase(r.name)) return true;
+        }
+        return false;
+    };
+
+    int added = 0, pending = 0;
     for (int a = 0; a < n; a++) {
-        const IPAddress ip(s_addrs[a].ip[0], s_addrs[a].ip[1], s_addrs[a].ip[2], s_addrs[a].ip[3]);
-        // The slice is lowercase (decodeInPlace); RINCONs are uppercase hex.
-        char ubuf[64];
-        size_t ulen = s_addrs[a].uuid.len < sizeof(ubuf) - 1 ? s_addrs[a].uuid.len : sizeof(ubuf) - 1;
-        for (size_t k = 0; k < ulen; k++) {
-            char c = s_addrs[a].uuid.ptr[k];
-            ubuf[k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
-        }
-        ubuf[ulen] = '\0';
-
-        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(200)) != pdTRUE) break;
-        bool known = false;
-        for (int i = 0; i < deviceCount && !known; i++)
-            known = devices[i].ip == ip || uuidEquals(devices[i].rinconID, String(ubuf));
-        int idx = -1;
-        if (!known && deviceCount < MAX_SONOS_DEVICES) {
-            idx = deviceCount;
-            SonosDevice& d = devices[idx];
-            // Every field, as discoverDevices() does: the slot may hold a
-            // previous occupant from before a rescan shrank deviceCount.
-            d.ip = ip;
-            d.pairIP = IPAddress();
-            d.roomName = ip.toString();               // until getRoomName() below
-            d.rinconID = ubuf;
-            d.isPlaying = false;
-            d.volume = 50;
-            d.isMuted = false;
-            d.shuffleMode = false;
-            d.repeatMode = "NONE";
-            d.connected = false;
-            d.errorCount = 0;
-            d.currentTrackNumber = 0;
-            d.totalTracks = 0;
-            d.queueSize = 0;
-            d.groupCoordinatorUUID = "";
-            d.isGroupCoordinator = true;
-            d.groupMemberCount = 1;
-            d.hasLineIn = false;
-            deviceCount++;
-        }
+        const IPAddress ip(rooms[a].ip[0], rooms[a].ip[1], rooms[a].ip[2], rooms[a].ip[3]);
+        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(200)) != pdTRUE) { pending++; continue; }
+        const bool isKnown = known(rooms[a], ip);
         xSemaphoreGive(deviceMutex);
-        if (idx < 0) continue;
+        if (isKnown) continue;
 
-        Serial.printf("[GROUP] Adopted %s at %s from topology\n", ubuf, ip.toString().c_str());
-        // The general 200ms SDIO cooldown between requests, as every other
-        // extra request on this path takes; getRoomName() locks network_mutex.
+        if (discovering || heap_caps_get_free_size(MALLOC_CAP_DMA) < ADOPT_MIN_FREE_DMA) {
+            pending++;
+            break;                                               // try again on the next request
+        }
         sdioPreWait("ADOPT");
-        getRoomName(&devices[idx]);   // proper-case name + line-in; takes its own locks
-        added++;
+        String name, rincon;
+        bool lineIn = false;
+        if (fetchDescription(ip, name, rincon, lineIn) != 1) { pending++; continue; }
+
+        bool ok = false;
+        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            Room r = rooms[a];
+            if (rincon.length()) strlcpy(r.uuid, rincon.c_str(), sizeof(r.uuid));
+            strlcpy(r.name, name.c_str(), sizeof(r.name));
+            if (!discovering && !known(r, ip) && deviceCount < MAX_SONOS_DEVICES) {
+                // Every field, as discoverDevices() does: the slot may hold a
+                // previous occupant from before a rescan shrank deviceCount.
+                SonosDevice& d = devices[deviceCount];
+                d.ip = ip;
+                d.pairIP = IPAddress();
+                d.roomName = name;
+                d.rinconID = rincon.length() ? rincon : String(rooms[a].uuid);
+                d.hasLineIn = lineIn;
+                d.isPlaying = false;
+                d.volume = 50;
+                d.isMuted = false;
+                d.shuffleMode = false;
+                d.repeatMode = "NONE";
+                d.connected = false;
+                d.errorCount = 0;
+                d.currentTrackNumber = 0;
+                d.totalTracks = 0;
+                d.queueSize = 0;
+                d.groupCoordinatorUUID = "";
+                d.isGroupCoordinator = true;
+                d.groupMemberCount = 1;
+                deviceCount++;       // last: the slot is complete before it is visible
+                ok = true;
+            }
+            xSemaphoreGive(deviceMutex);
+        } else {
+            pending++;
+        }
+        if (ok) {
+            added++;
+            Serial.printf("[GROUP] Added room '%s' (%s) from topology\n",
+                          name.c_str(), ip.toString().c_str());
+        }
     }
-    if (added) Serial.printf("[GROUP] %d speaker(s) added without a scan\n", added);
-    return added;
+
+    rooms_adopted = (pending == 0);
+    Serial.printf("[GROUP] Rooms from topology: %d added%s\n", added,
+                  pending ? " - some pending, will retry" : "");
+    refreshGroupTopology(/*force=*/true);   // grouping for the new rooms; notifies the UI
 }
 
 SonosDevice* SonosController::transportTarget() {

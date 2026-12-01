@@ -586,14 +586,18 @@ bool SonosController::fetchDevicePlayingState(SonosDevice* dev) {
     return playing;
 }
 
-bool SonosController::getRoomName(SonosDevice* dev) {
-    // Whether the description was actually fetched AND parsed. Returned so a
-    // caller that persists hasLineIn can tell a real "no line-in" from a failed
-    // request; see the cache write in tryLoadCachedDevice().
-    bool parsed = false;
+// Fetch a speaker's device description into locals: room name, RINCON and
+// whether it has a line-in. Publishes nothing, so callers can decide under
+// deviceMutex where (and whether) the result goes. Returns:
+//   1  fetched and the room name parsed
+//   0  fetched, but no room name in it
+//  -1  not fetched (network busy or HTTP failure)
+int SonosController::fetchDescription(IPAddress ip, String& roomName, String& rincon,
+                                      bool& hasLineIn) {
+    roomName = ""; rincon = ""; hasLineIn = false;
     HTTPClient http;
     char url[128];
-    snprintf(url, sizeof(url), "http://%s:1400/xml/device_description.xml", dev->ip.toString().c_str());
+    snprintf(url, sizeof(url), "http://%s:1400/xml/device_description.xml", ip.toString().c_str());
 
     // Serialised - see the note in fetchTopologyCoordinators(). Like the
     // playing-state probe, this runs once per responder, so a scan of a large
@@ -602,8 +606,8 @@ bool SonosController::getRoomName(SonosDevice* dev) {
     if (!network_mutex ||
         xSemaphoreTake(network_mutex, pdMS_TO_TICKS(NETWORK_MUTEX_TIMEOUT_MS)) != pdTRUE) {
         Serial.printf("[SONOS]   Room name fetch skipped for %s - network busy\n",
-                      dev->ip.toString().c_str());
-        return false;
+                      ip.toString().c_str());
+        return -1;
     }
 
     http.begin(url);
@@ -617,23 +621,17 @@ bool SonosController::getRoomName(SonosDevice* dev) {
     xSemaphoreGive(network_mutex);
 
     if (code != 200) {
-        Serial.printf("[SONOS]   HTTP GET failed with code %d for %s (keeping IP as name)\n",
-                      code, dev->ip.toString().c_str());
-        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(100))) {
-            dev->hasLineIn = false;   // default off: a failed fetch must not offer a dead row
-            xSemaphoreGive(deviceMutex);
-        }
-        return false;
+        Serial.printf("[SONOS]   HTTP GET failed with code %d for %s\n",
+                      code, ip.toString().c_str());
+        return -1;
     }
 
-    // Parse into locals first, then publish under deviceMutex.
-    //
-    // roomName and rinconID are Strings that the polling task and the UI both
-    // read. Assigning a String frees the old heap buffer and allocates a new
-    // one, so writing them straight into the shared slot - which is what this
-    // used to do - could free a buffer another task was still reading from.
-    String roomName, rincon;
-    const bool hasLineIn = (xml.indexOf("AudioIn") >= 0);
+    // Line-in is not browsable content - ObjectID "AI:" returns nothing on
+    // S2 - so the only way to know a player has a physical input is whether
+    // it advertises the AudioIn service here. Five/Amp/Port/Beam do; One
+    // and SL do not, and offering them a Line-In source would be a dead row.
+    hasLineIn = (xml.indexOf("AudioIn") >= 0);
+    bool parsed = false;
 
     int start = xml.indexOf("<roomName>");
     int end   = xml.indexOf("</roomName>");
@@ -644,7 +642,7 @@ bool SonosController::getRoomName(SonosDevice* dev) {
         roomName = decodeHTML(xml.substring(start + 10, end));
         parsed = true;
     } else {
-        Serial.printf("[SONOS]   Failed to parse room name from XML for %s\n", dev->ip.toString().c_str());
+        Serial.printf("[SONOS]   Failed to parse room name from XML for %s\n", ip.toString().c_str());
     }
 
     start = xml.indexOf("<UDN>uuid:");
@@ -652,14 +650,32 @@ bool SonosController::getRoomName(SonosDevice* dev) {
     if (start > 0 && end > start) {
         rincon = xml.substring(start + 10, end);
     } else {
-        Serial.printf("[SONOS]   Failed to parse RINCON ID from XML for %s\n", dev->ip.toString().c_str());
+        Serial.printf("[SONOS]   Failed to parse RINCON ID from XML for %s\n", ip.toString().c_str());
     }
+    return parsed ? 1 : 0;
+}
 
+bool SonosController::getRoomName(SonosDevice* dev) {
+    // Whether the description was actually fetched AND parsed. Returned so a
+    // caller that persists hasLineIn can tell a real "no line-in" from a failed
+    // request; see the cache write in tryLoadCachedDevice().
+    String roomName, rincon;
+    bool hasLineIn = false;
+    const int r = fetchDescription(dev->ip, roomName, rincon, hasLineIn);
+
+    // Publish under deviceMutex. roomName and rinconID are Strings that the
+    // polling task and the UI both read. Assigning a String frees the old heap
+    // buffer and allocates a new one, so writing them unlocked could free a
+    // buffer another task was still reading from.
+    if (r < 0) {
+        Serial.printf("[SONOS]   Keeping IP as name for %s\n", dev->ip.toString().c_str());
+        if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(100))) {
+            dev->hasLineIn = false;   // default off: a failed fetch must not offer a dead row
+            xSemaphoreGive(deviceMutex);
+        }
+        return false;
+    }
     if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(100))) {
-        // Line-in is not browsable content — ObjectID "AI:" returns nothing on
-        // S2 — so the only way to know a player has a physical input is whether
-        // it advertises the AudioIn service here. Five/Amp/Port/Beam do; One
-        // and SL do not, and offering them a Line-In source would be a dead row.
         dev->hasLineIn = hasLineIn;
         if (roomName.length() > 0) dev->roomName = roomName;
         if (rincon.length()   > 0) dev->rinconID = rincon;
@@ -670,10 +686,10 @@ bool SonosController::getRoomName(SonosDevice* dev) {
         return false;
     }
 
-    if (parsed) Serial.printf("[SONOS]   Room name fetched successfully: '%s'\n", roomName.c_str());
+    if (r == 1) Serial.printf("[SONOS]   Room name fetched successfully: '%s'\n", roomName.c_str());
     Serial.printf("[SONOS]   Line-in: %s\n", hasLineIn ? "yes" : "no");
     if (rincon.length() > 0) Serial.printf("[SONOS]   RINCON ID: %s\n", rincon.c_str());
-    return parsed;
+    return r == 1;
 }
 
 String SonosController::getCachedDeviceIP() {

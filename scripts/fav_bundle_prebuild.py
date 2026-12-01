@@ -52,9 +52,13 @@ try:
         else:
             print("[fav-bundle] uv not found - skipping refresh")
         if not ok:
-            if os.path.exists(out):
+            # A kept bundle is only useful at this board's tile size; one left by
+            # a build for the other screen would be linked in and never used.
+            prev = open(out).read(4096) if os.path.exists(out) else ""
+            if ("FAV_BUNDLE_TILE = %d;" % tile) in prev:
                 print("[fav-bundle] refresh failed - keeping the previous bundle")
             else:
+                print("[fav-bundle] refresh failed - no bundle for %dpx tiles, writing an empty one" % tile)
                 write_empty()
 except Exception as e:  # noqa: BLE001 - never fail the build over this
     print("[fav-bundle] error: %s" % e)

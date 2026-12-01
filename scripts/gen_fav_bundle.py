@@ -204,6 +204,10 @@ def main():
     ap.add_argument("--tile", type=int, required=True)
     ap.add_argument("--cache", default=".pio/fav_bundle_cache")
     ap.add_argument("--speaker", help="speaker IP (skips discovery)")
+    ap.add_argument("--max-kb", type=int, default=2048,
+                    help="cap on the tiles' total size; favourites past it are left "
+                         "to download on the device as before (default 2048 = "
+                         "~52 tiles at 140px, ~33 at 175px)")
     ap.add_argument("--empty", action="store_true", help="write an empty bundle and exit")
     args = ap.parse_args()
 
@@ -225,10 +229,17 @@ def main():
         return 2
 
     tiles, seen = [], set()
+    tile_bytes = args.tile * args.tile * 2
+    max_tiles = max(0, args.max_kb * 1024 // tile_bytes)
     for raw in re.findall(r"<upnp:albumArtURI>(.*?)</upnp:albumArtURI>", didl, re.S):
         url = fav_fetch_url(raw)
         if not url or url in seen:
             continue
+        if len(tiles) >= max_tiles:
+            # Raw RGB565 is large (39KB at 140px, 61KB at 175px); unbounded, a big
+            # favourites list would overflow the app partition and fail the build.
+            print(f"[fav-bundle] cap of {args.max_kb} KB reached - later favourites download on the device")
+            break
         seen.add(url)
         try:
             tiles.append((url, thumbnail(fetch(url, args.cache), args.tile)))
