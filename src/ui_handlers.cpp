@@ -2787,9 +2787,11 @@ void processUpdates() {
     UIUpdate_t upd;
     bool need = false;
     bool queue_updated = false;
+    bool groups_updated = false;
     while (xQueueReceive(sonos.getUIUpdateQueue(), &upd, 0)) {
         need = true;
         if (upd.type == UPDATE_QUEUE) queue_updated = true;
+        if (upd.type == UPDATE_GROUPS) groups_updated = true;
     }
     if (need && (millis() - lastUpdate > 200)) { updateUI(); lastUpdate = millis(); }
     else displayCompletedArt();  // Run even without Sonos events (e.g. art ready while polling suppressed)
@@ -2800,4 +2802,7 @@ void processUpdates() {
         // never be true for it.
         amberRefreshQueue();
     }
+    // Rooms adopted from the topology after a fast boot arrive a few seconds
+    // in; an already-open Rooms modal would otherwise keep showing one room.
+    if (groups_updated) amberRefreshRooms();
 }

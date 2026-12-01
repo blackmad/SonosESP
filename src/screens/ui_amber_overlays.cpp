@@ -403,11 +403,14 @@ static void ovVolChanged(lv_event_t* e) {
     sonos.setDeviceVolume(idx, lv_slider_get_value(s));
 }
 
+static int ov_rooms_filled_count = -1;   // speakers listed at the last fill
+
 static void ovFillRooms(void) {
     if (!ov_rooms_list) return;
     lv_obj_clean(ov_rooms_list);
 
     const int cnt = sonos.getDeviceCount();
+    ov_rooms_filled_count = cnt;
     SonosDevice* cur = sonos.getCurrentDevice();
 
     for (int i = 0; i < cnt; i++) {
@@ -715,6 +718,15 @@ bool amberShowQueue(void) {
     lv_obj_move_foreground(ov_scrim);
     lv_obj_move_foreground(ov_queue);
     return true;
+}
+
+// Refill the Rooms modal if it is open AND the set of speakers grew or shrank.
+// Only then: UPDATE_GROUPS also follows volume changes, and rebuilding the
+// list mid-gesture would delete the control under the user's finger.
+void amberRefreshRooms(void) {
+    if (!ov_rooms || lv_obj_has_flag(ov_rooms, LV_OBJ_FLAG_HIDDEN)) return;
+    if (sonos.getDeviceCount() == ov_rooms_filled_count) return;
+    ovFillRooms();
 }
 
 bool amberShowRooms(void) {

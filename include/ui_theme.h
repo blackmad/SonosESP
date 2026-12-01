@@ -137,6 +137,7 @@ void buildAmberPlayer(void);      // ui_theme_amber.cpp
 void amberBuildOverlays(lv_obj_t* screen);
 bool amberShowQueue(void);
 bool amberShowRooms(void);
+void amberRefreshRooms(void);   // refill if open (rooms changed)
 void amberHideOverlay(void);
 // NTS: a QR code for `url` on the Amber shelf (nullptr/"" hides it). Returns
 // false, doing nothing, when the Amber player is not the one built.

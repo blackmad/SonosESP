@@ -2505,6 +2505,16 @@ void SonosController::pollingTaskFunction(void* param) {
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
 
+            // Rooms: a fast boot knows only the cached speaker, and the topology
+            // was otherwise first read on a volume change or the Groups screen.
+            // Read it once early (it adopts every other room - see
+            // adoptTopologyMembers()) and retry every ~15s until it parses.
+            static bool topology_seeded = false;
+            if (!topology_seeded && tick % POLL_MEDIA_INFO_MODULO == 3) {   // ~1s in, then every ~15s
+                topology_seeded = ctrl->refreshGroupTopology(/*force=*/true);
+                vTaskDelay(pdMS_TO_TICKS(200));
+            }
+
             // Detect station change and fetch station name immediately
             if (dev->isRadioStation && dev->currentURI != previousURI) {
                 Serial.printf("[RADIO] Station changed - fetching station name immediately\n");
