@@ -103,8 +103,9 @@ static String urlDecode(const String& in) {
 //  - relative /getaa paths are the speaker's own art proxy;
 //  - sali.sonos.* "image?w=60&image=<url>" is only a redirect to <url> (it does
 //    not resize), so go to <url> directly;
-//  - TuneIn logos come in a 145px "q" variant, which is tile-sized already.
-static String favFetchUrl(const String& raw) {
+//  - TuneIn logos come in a 145px "q" variant, which is tile-sized already
+//    (tile=false keeps the larger one, for the player).
+static String favFetchUrl(const String& raw, bool tile = true) {
     String u = decodeHTMLEntities(raw);
     u.trim();
     if (u.length() == 0) return u;
@@ -125,6 +126,7 @@ static String favFetchUrl(const String& raw) {
         }
     }
 
+    if (!tile) return u;
     if (u.indexOf("cdn-profiles.tunein.com") >= 0) u.replace("/logog.", "/logoq.");
     if (u.indexOf("cdn-radiotime-logos.tunein.com") >= 0) {
         int dot = u.lastIndexOf('.');
@@ -367,6 +369,8 @@ static void attachArt(FavItem& it, ArtEntry* e) {
     it.attached = true;
 }
 
+static bool shelfUses(uint32_t key);   // the player's favourites row, below
+
 static ArtEntry* cacheInsert(uint32_t key, uint16_t* px) {
     if (ArtEntry* e = artFind(key)) { heap_caps_free(px); return e; }
     if (art_cache_n >= FAV_MAX) {
@@ -374,6 +378,7 @@ static ArtEntry* cacheInsert(uint32_t key, uint16_t* px) {
         for (int i = 0; i < art_cache_n; i++) {
             bool used = false;
             for (int k = 0; k < item_n; k++) if (items[k].key == art_cache[i].key) { used = true; break; }
+            if (shelfUses(art_cache[i].key)) used = true;
             if (!used) { heap_caps_free(art_cache[i].px); art_cache[i] = art_cache[--art_cache_n]; break; }
         }
         if (art_cache_n >= FAV_MAX) { heap_caps_free(px); return nullptr; }
@@ -437,6 +442,13 @@ static void writeArtFile(uint32_t key, const uint16_t* px) {
 }
 
 // ── Grid ────────────────────────────────────────────────────────────────────
+static void favPressDbg(lv_event_t* e) {
+    lv_event_code_t c = lv_event_get_code(e);
+    Serial.printf("[FAV] tile %d %s\n", (int)(intptr_t)lv_event_get_user_data(e),
+                  c == LV_EVENT_PRESSED ? "pressed" : c == LV_EVENT_PRESS_LOST ? "press lost" : "released");
+}
+static void favScrollDbg(lv_event_t*) { Serial.println("[FAV] list scroll began (tap cancelled)"); }
+
 static void tileClicked(lv_event_t* e) {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i < 0 || i >= item_n) return;
@@ -504,6 +516,9 @@ static void buildGrid(void) {
         lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_opa(tile, LV_OPA_60, LV_STATE_PRESSED);
         lv_obj_add_event_cb(tile, tileClicked, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(tile, favPressDbg, LV_EVENT_PRESSED, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(tile, favPressDbg, LV_EVENT_PRESS_LOST, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(tile, favPressDbg, LV_EVENT_RELEASED, (void*)(intptr_t)i);
 
         f.box = lv_obj_create(tile);
         lv_obj_remove_style_all(f.box);
@@ -531,6 +546,10 @@ static void buildGrid(void) {
         lv_obj_set_style_text_color(name, AMB_TEXT2, 0);
         lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(name, 0, FAV_TILE + SY(8));
+
+        // Already in memory (an earlier visit, or the player's favourites
+        // row): show it now rather than one tile per tick.
+        if (f.key) if (ArtEntry* e = artFind(f.key)) attachArt(f, e);
     }
 }
 
@@ -593,6 +612,36 @@ static void favTick(lv_timer_t*) {
         else buildGrid();
         return;
     }
+    // 3. Art already on the device - memory, the firmware bundle, flash - for
+    //    as many tiles as fit in ~20ms, before anything touches the network.
+    //    Opening the screen used to run the blocking live-list Browse first and
+    //    then attach one tile per 30ms tick, so it opened on blank squares.
+    const uint32_t t0 = millis();
+    bool local_left = false;
+    for (int i = 0; i < item_n; i++) {
+        FavItem& f = items[i];
+        if (f.attached || !f.key || keyIn(art_missing, art_missing_n, f.key) ||
+            keyIn(art_inflight, art_inflight_n, f.key)) continue;
+        if (ArtEntry* e = artFind(f.key)) { attachArt(f, e); continue; }
+        if (millis() - t0 > 20) { local_left = true; break; }
+        uint16_t* px = bundledArt(f.artUrl);
+        if (!px && favFs()) px = readArtFile(f.key);
+        if (px) {
+            if (ArtEntry* e = cacheInsert(f.key, px))
+                for (int k = 0; k < item_n; k++) if (items[k].key == f.key) attachArt(items[k], e);
+            continue;
+        }
+        // Not on the device: fetch it.
+        if (favWorkerStart()) {
+            FavJob j;
+            j.key = f.key;
+            strlcpy(j.url, f.artUrl.c_str(), sizeof(j.url));
+            if (xQueueSend(job_q, &j, 0) == pdTRUE) keyAdd(art_inflight, &art_inflight_n, f.key);
+        }
+    }
+    if (local_left) return;
+
+    // 4. Then check the speaker for a changed list.
     if (refresh_pending) {
         refresh_pending = false;
         String didl = sonos.browseContent("FV:2", 0, 100);
@@ -608,32 +657,6 @@ static void favTick(lv_timer_t*) {
             lv_label_set_text(lbl_state, "Couldn't load favorites");
         }
         if (didl.length()) pruneArtFiles();
-        return;
-    }
-
-    // 3. Art for the next tile: memory, then flash, then the network.
-    for (int n = 0; n < item_n; n++) {
-        FavItem& f = items[scan_idx];
-        scan_idx = (scan_idx + 1) % item_n;
-        if (f.attached || !f.key || keyIn(art_missing, art_missing_n, f.key)) continue;
-        if (ArtEntry* e = artFind(f.key)) { attachArt(f, e); return; }
-        if (keyIn(art_inflight, art_inflight_n, f.key)) continue;
-        if (uint16_t* px = bundledArt(f.artUrl)) {
-            if (ArtEntry* e = cacheInsert(f.key, px)) attachArt(f, e);
-            return;
-        }
-        if (favFs()) {
-            if (uint16_t* px = readArtFile(f.key)) {
-                if (ArtEntry* e = cacheInsert(f.key, px)) attachArt(f, e);
-                return;
-            }
-        }
-        if (favWorkerStart()) {
-            FavJob j;
-            j.key = f.key;
-            strlcpy(j.url, f.artUrl.c_str(), sizeof(j.url));
-            if (xQueueSend(job_q, &j, 0) == pdTRUE) keyAdd(art_inflight, &art_inflight_n, f.key);
-        }
         return;
     }
 }
@@ -687,6 +710,7 @@ static void createFavoritesScreen(void) {
 
     // Grid: centred columns of square tiles, scrolling vertically.
     grid = lv_obj_create(scr_fav);
+    lv_obj_add_event_cb(grid, favScrollDbg, LV_EVENT_SCROLL_BEGIN, NULL);
     lv_obj_remove_style_all(grid);
     lv_obj_set_pos(grid, 0, SY(72));
     lv_obj_set_size(grid, DISPLAY_WIDTH, DISPLAY_HEIGHT - SY(72));
@@ -711,6 +735,266 @@ static void createFavoritesScreen(void) {
     lv_label_set_text(lbl_state, "Loading...");
 
     fav_timer = lv_timer_create(favTick, 30, NULL);
+}
+
+// ── Player fallback: a favourite's art for the stream that is loaded ────────
+// Radio favourites made from a bare stream URL carry no logo in their stream
+// metadata, so a stopped or paused station has nothing for the player to show.
+// The favourite it was started from does. Matched on the stream address with
+// the Sonos scheme, http(s):// and query stripped, since the speaker reports
+// x-rincon-mp3radio://http://host/path where the favourite says
+// x-rincon-mp3radio://host/path.
+static String streamKey(const String& raw) {
+    String u = decodeHTMLEntities(raw);
+    u.trim();
+    int colon = u.indexOf(':');
+    if (colon > 0 && u.startsWith("x-")) {
+        u = u.substring(colon + 1);
+        if (u.startsWith("//")) u = u.substring(2);
+    }
+    if (u.startsWith("http://"))  u = u.substring(7);
+    if (u.startsWith("https://")) u = u.substring(8);
+    int q = u.indexOf('?');
+    if (q >= 0) u = u.substring(0, q);
+    while (u.endsWith("/")) u.remove(u.length() - 1);
+    return u;
+}
+
+// The favourites list for lookups from the player: what the grid has shown,
+// else the flash copy (read once), else the bundle. Re-checked at most every
+// 10s while empty. Sets *changed when the text it returns is new.
+static uint32_t fav_didl_gen = 0;   // bumps whenever favLookupDidl's text changes
+
+static const String& favLookupDidl(bool* changed) {
+    static String didl;
+    static uint32_t didl_from_ms = 0;
+    *changed = false;
+    if (shown_didl.length() && shown_didl != didl) { didl = shown_didl; *changed = true; fav_didl_gen++; }
+    else if (!didl.length() && (didl_from_ms == 0 || millis() - didl_from_ms > 10000)) {
+        didl_from_ms = millis() | 1;
+        if (favFs() && LittleFS.exists(FAV_LIST_PATH)) {
+            File f = LittleFS.open(FAV_LIST_PATH, "r");
+            if (f) { didl = f.readString(); f.close(); }
+        }
+        if (!didl.length() && FAV_BUNDLE_DIDL[0]) didl = FAV_BUNDLE_DIDL;
+        *changed = didl.length() > 0;
+        if (*changed) fav_didl_gen++;
+    }
+    return didl;
+}
+
+// Walks the <item>s of a favourites DIDL. fn(start, end, resStart, resEnd)
+// returns false to stop. Containers (playlists) are skipped: neither caller
+// wants them.
+template <typename F>
+static void forEachFavItem(const String& didl, F fn) {
+    int pos = 0;
+    while (true) {
+        int s = didl.indexOf("<item", pos);
+        if (s < 0) break;
+        int e = didl.indexOf("</item>", s);
+        if (e < 0) break;
+        pos = e + 7;
+        int r = didl.indexOf("<res", s);
+        if (r < 0 || r > e) continue;
+        r = didl.indexOf('>', r);
+        int re = didl.indexOf("</res>", r);
+        if (r < 0 || re < 0 || re > e) continue;
+        if (!fn(s, e + 7, r + 1, re)) break;
+    }
+}
+
+String favoriteArtForUri(const String& uri) {
+    static String last_uri, last_art;
+    if (uri.length() == 0) return "";
+    bool changed;
+    const String& didl = favLookupDidl(&changed);
+    if (!changed && uri == last_uri) return last_art;
+
+    last_uri = uri;
+    last_art = "";
+    const String want = streamKey(uri);
+    if (want.length() == 0) return "";
+    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
+        if (streamKey(didl.substring(rs, re)) != want) return true;
+        int a = didl.indexOf("<upnp:albumArtURI>", s);
+        if (a >= 0 && a < e) {
+            a += 18;
+            int ae = didl.indexOf("</upnp:albumArtURI>", a);
+            if (ae >= 0 && ae < e) last_art = favFetchUrl(didl.substring(a, ae), false);
+        }
+        return false;
+    });
+    return last_art;
+}
+
+// Radio "skip": play the favourite station before/after the one on air, in the
+// favourites' own order, wrapping. Only streams count (radio favourites), so
+// skipping from a station never lands on a playlist. Returns false when the
+// current stream is not a favourite and there is nothing sensible to step to.
+static bool isStreamRes(const String& res) {
+    return res.startsWith("x-rincon-mp3radio:") || res.startsWith("x-sonosapi-stream:") ||
+           res.startsWith("x-sonosapi-radio:")  || res.startsWith("x-sonosapi-hls:") ||
+           res.startsWith("aac:")               || res.startsWith("hls-radio:");
+}
+
+bool favoriteStep(const String& uri, int dir) {
+    bool changed;
+    const String& didl = favLookupDidl(&changed);
+    const String want = streamKey(uri);
+    int starts[FAV_MAX], ends[FAV_MAX], n = 0, cur = -1;
+    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
+        String res = decodeHTMLEntities(didl.substring(rs, re));
+        if (!isStreamRes(res)) return true;
+        if (want.length() && streamKey(res) == want) cur = n;
+        starts[n] = s; ends[n] = e; n++;
+        return n < FAV_MAX;
+    });
+    if (n == 0) return false;
+    int next = cur < 0 ? (dir > 0 ? 0 : n - 1) : (cur + dir + n) % n;
+    if (n == 1 && cur == 0) return false;
+    String xml = didl.substring(starts[next], ends[next]);
+    int idS = xml.indexOf("id=\"") + 4;
+    String id = xml.substring(idS, xml.indexOf("\"", idS));
+    Serial.printf("[FAV] Station %s: %s\n", dir > 0 ? "next" : "prev",
+                  sonos.decodeHTML(sonos.extractXML(xml, "dc:title")).c_str());
+    browseActivateItem(id, xml, false);
+    return true;
+}
+
+// ── Player shelf: a row of favourite tiles (Glass, while paused) ────────────
+// Same thumbnails as the grid (bundle, then flash cache), copied so the row
+// owns them: the grid's cache can evict an entry the row still shows. Tiles
+// with no thumbnail yet show their name. Rebuilt only when the list or the
+// station on air changes; the one on air is left out.
+#define SHELF_MAX 24
+struct ShelfTile { String id, xml; uint32_t key; const lv_image_dsc_t* dsc; };
+static ShelfTile shelf_tiles[SHELF_MAX];
+static int       shelf_n = 0;
+static uint32_t  shelf_gen = 0;
+static String    shelf_key = "\x01";
+static lv_obj_t* shelf_row = nullptr;
+
+static void shelfTileClicked(lv_event_t* e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= shelf_n) return;
+    Serial.printf("[FAV] Shelf tap: %s\n",
+                  sonos.decodeHTML(sonos.extractXML(shelf_tiles[i].xml, "dc:title")).c_str());
+    browseActivateItem(shelf_tiles[i].id, shelf_tiles[i].xml, false);
+}
+
+static bool shelfUses(uint32_t key) {
+    for (int i = 0; i < shelf_n; i++) if (shelf_tiles[i].key == key) return true;
+    return false;
+}
+
+static void shelfClear(void) {
+    if (shelf_row) lv_obj_clean(shelf_row);
+    for (int i = 0; i < shelf_n; i++) {   // pixels belong to art_cache
+        shelf_tiles[i].~ShelfTile();
+        new (&shelf_tiles[i]) ShelfTile();
+    }
+    shelf_n = 0;
+}
+
+void favShelfForget(void) {   // the row's screen is being deleted
+    shelf_row = nullptr;
+    shelfClear();
+    shelf_key = "\x01";
+}
+
+int favShelfRefresh(lv_obj_t* row, const String& uri, int n, int tile, bool labels) {
+    if (n > SHELF_MAX) n = SHELF_MAX;
+    bool changed;
+    const String& didl = favLookupDidl(&changed);
+    const String key = streamKey(uri);
+    if (row == shelf_row && fav_didl_gen == shelf_gen && key == shelf_key) return shelf_n;
+
+    if (row != shelf_row) { shelf_row = row; shelf_n = 0; }   // old row's objects are gone
+    shelfClear();
+    shelf_gen = fav_didl_gen;
+    shelf_key = key;
+
+    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
+        if (key.length() && streamKey(didl.substring(rs, re)) == key) return true;
+        ShelfTile& t = shelf_tiles[shelf_n];
+        t.xml = didl.substring(s, e);
+        int idS = t.xml.indexOf("id=\"") + 4;
+        t.id  = t.xml.substring(idS, t.xml.indexOf("\"", idS));
+        String art = favFetchUrl(sonos.extractXML(t.xml, "upnp:albumArtURI"));
+        // Through the Favorites screen's cache, so what this row loads is
+        // already in memory when that screen opens.
+        t.key = art.length() ? fnv1a("v2:" + art) : 0;
+        t.dsc = nullptr;
+        if (t.key) {
+            ArtEntry* e = artFind(t.key);
+            if (!e) {
+                uint16_t* px = bundledArt(art);
+                if (!px && favFs()) px = readArtFile(t.key);
+                if (px) e = cacheInsert(t.key, px);
+            }
+            if (e) t.dsc = &e->dsc;
+        }
+        shelf_n++;
+        return shelf_n < n;
+    });
+
+    for (int i = 0; i < shelf_n; i++) {
+        ShelfTile& t = shelf_tiles[i];
+        lv_obj_t* parent = row;
+        if (labels) {
+            // Tile above, name below; the column is the tap target.
+            lv_obj_t* col = lv_obj_create(row);
+            lv_obj_remove_style_all(col);
+            lv_obj_set_size(col, tile, LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_style_pad_row(col, SMIN(6), 0);
+            lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+            parent = col;
+        }
+        lv_obj_t* cell = lv_obj_create(parent);
+        lv_obj_remove_style_all(cell);
+        lv_obj_set_size(cell, tile, tile);
+        lv_obj_set_style_radius(cell, SMIN(12), 0);
+        lv_obj_set_style_clip_corner(cell, true, 0);
+        lv_obj_set_style_bg_color(cell, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_bg_opa(cell, LV_OPA_20, 0);
+        lv_obj_set_style_opa(cell, LV_OPA_60, LV_STATE_PRESSED);
+        lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(cell, shelfTileClicked, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(cell, favPressDbg, LV_EVENT_PRESSED, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(cell, favPressDbg, LV_EVENT_PRESS_LOST, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(cell, favPressDbg, LV_EVENT_RELEASED, (void*)(intptr_t)i);
+        if (t.dsc) {
+            lv_obj_t* img = lv_image_create(cell);
+            lv_image_set_src(img, t.dsc);
+            lv_image_set_scale(img, (LV_SCALE_NONE * tile) / FAV_TILE);
+            lv_obj_set_size(img, tile, tile);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CENTER);
+            lv_obj_center(img);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        } else {
+            lv_obj_t* l = lv_label_create(cell);
+            lv_label_set_text(l, sonos.decodeHTML(sonos.extractXML(t.xml, "dc:title")).c_str());
+            lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+            lv_obj_set_width(l, tile - SMIN(10));
+            lv_obj_set_style_text_font(l, &font_text_12, 0);
+            lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_center(l);
+        }
+        if (labels) {
+            lv_obj_t* name = lv_label_create(parent);
+            lv_label_set_text(name, sonos.decodeHTML(sonos.extractXML(t.xml, "dc:title")).c_str());
+            lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+            lv_obj_set_size(name, tile, lv_font_get_line_height(&font_text_12));
+            lv_obj_set_style_text_font(name, &font_text_12, 0);
+            lv_obj_set_style_text_color(name, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_text_opa(name, LV_OPA_60, 0);
+        }
+    }
+    return shelf_n;
 }
 
 void openFavorites(void) {

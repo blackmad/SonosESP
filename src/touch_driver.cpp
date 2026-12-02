@@ -201,6 +201,11 @@ bool touch_init(void) {
     }
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
+    // LVGL turns a press into a scroll once it moves 10px, and then drops the
+    // click. GT911 reports wander that far on an ordinary tap, so taps on
+    // anything inside a scrollable list (the favourites grid and row) were
+    // lost. 20px still starts a deliberate drag at once.
+    lv_indev_set_scroll_limit(indev, 20);
 
     BaseType_t ok = xTaskCreatePinnedToCore(touchSamplerTask, "Touch", TOUCH_TASK_STACK, NULL,
                                             TOUCH_TASK_PRIORITY, NULL, TOUCH_TASK_CORE);

@@ -282,6 +282,13 @@ void openFavorites(void);   // Standalone Favorites grid (ui_favorites_screen.cp
 void browseSetRoot(const String& id, const String& title);
 void browseActivateItem(const String& id, const String& itemXML, bool isContainer);
 void idleHomeTick(void);    // main loop: nothing playing -> show Favorites
+String favoriteArtForUri(const String& uri);  // art of the favourite playing this stream, or ""
+bool favoriteStep(const String& uri, int dir);
+// Fill `row` with up to n favourite tiles (tile px square), leaving out the
+// stream `uri`. Cheap when nothing changed. Returns how many it shows.
+int  favShelfRefresh(lv_obj_t* row, const String& uri, int n, int tile, bool labels);
+void favShelfForget(void);   // call when the row's screen is deleted
+bool radioModeActive(void);   // ui_radio_mode.cpp  // radio skip: play the prev/next favourite station
 void createGroupsScreen();
 void createGeneralScreen();
 void createClockScreen();
@@ -354,6 +361,7 @@ extern bool ota_skip_load_reset;
 // iteration; a cheap no-op until its interval is due.
 void otaBackgroundCheckTick();
 void checkAutoDim();
+void checkScreenBlank();   // backlight off when idle and silent, except evenings
 void requestAlbumArt(const String &url);
 bool isAlbumArtPending();   // H-4: thread-safe `pending_art_url != last_art_url` (takes art_mutex)
 void clearAlbumArtCache();  // Invalidate LRU cache on track change

@@ -323,14 +323,13 @@ void browseSetRoot(const String& id, const String& title) {
     current_browse_title = title;
 }
 
-// Nothing playing -> show Favorites rather than an empty player. Called every
+// Nothing loaded -> show Favorites rather than an empty player. Called every
 // main-loop pass. Only acts while the player itself is on screen and untouched,
 // once per idle spell (re-armed when playback starts), so going back to the
-// player by hand is not undone over and over:
-//   - nothing loaded (no title): after 3s
-//   - paused/stopped on a track: after 60s
-// The 3s floor and the art-download check ride out the brief not-playing blips
-// Sonos reports between tracks, same as the clock screensaver's debounce.
+// player by hand is not undone over and over. A paused or stopped track keeps
+// the player: it is one tap from playing again, and that is what the panel is
+// most likely wanted for. The 3s wait and the art-download check ride out the
+// brief not-playing blips Sonos reports between tracks.
 void idleHomeTick(void) {
     static bool     armed      = true;
     static uint32_t idle_since = 0;
@@ -340,9 +339,10 @@ void idleHomeTick(void) {
     if (ui_playing) { armed = true; idle_since = 0; return; }
     if (!armed) return;
     if (lv_screen_active() != scr_main || art_download_in_progress) { idle_since = 0; return; }
+    if (!ui_title.isEmpty()) { idle_since = 0; return; }   // paused on something
 
     const uint32_t now  = millis();
-    const uint32_t need = ui_title.isEmpty() ? 3000 : 60000;
+    const uint32_t need = 3000;
     if (idle_since == 0) { idle_since = now; return; }
     if (now - idle_since < need || now - last_touch_time < need) return;
 

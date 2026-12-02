@@ -217,6 +217,10 @@ static void logResetReason() {
 }
 
 void setup() {
+    // USB CDC blocks a writer while the host has the port open but is not
+    // reading it. A core dump showed the UI task stuck in Serial.println until
+    // the watchdog rebooted the panel, so never wait on the log.
+    Serial.setTxTimeoutMs(0);
     Serial.begin(SERIAL_BAUD_RATE);
     delay(500);
 
@@ -891,6 +895,7 @@ static void mainAppTask(void* param) {
             lv_timer_handler();
             processUpdates();
             checkAutoDim();
+            checkScreenBlank();
             checkClockTrigger();
             idleHomeTick();
             checkWiFiReconnect();

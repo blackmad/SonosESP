@@ -48,10 +48,13 @@ static void brightness_anim_cb(void* var, int32_t v) {
     display_set_brightness(v);
 }
 
+static bool screen_blanked = false;   // checkScreenBlank() turned the backlight off
+
 void resetScreenTimeout() {
     last_touch_time = millis();
     if (!screen_dimmed) return;
     screen_dimmed = false;
+    screen_blanked = false;
 
     // Stop the auto-dim fade first. It drives the same backlight through the same
     // callback, so a touch landing inside its 1s run left two animations fighting
@@ -111,6 +114,54 @@ void checkAutoDim() {
     }
 }
 
+// Backlight off after SCREEN_BLANK_IDLE_MS untouched while nothing plays,
+// except in the evening window, which keeps the panel lit (dimmed by auto-dim
+// as usual, never dark). Rides on screen_dimmed, so a touch wakes it through
+// resetScreenTimeout() exactly as it wakes a dimmed screen. Playback starting,
+// or the window opening, wakes it too. Without the time (no NTP yet) the
+// window cannot apply, so the idle rule alone decides.
+static bool inAwakeWindow(void) {
+    struct tm t;
+    if (!getLocalTime(&t, 0)) return false;
+    return t.tm_hour >= SCREEN_AWAKE_FROM_HOUR && t.tm_hour < SCREEN_AWAKE_TO_HOUR;
+}
+
+void checkScreenBlank() {
+    static uint32_t last_check = 0;
+    const uint32_t now = millis();
+    if (now - last_check < 1000) return;   // getLocalTime + a few compares, once a second
+    last_check = now;
+
+    const bool awake_window = inAwakeWindow();
+    if (screen_blanked) {
+        if (ui_playing || awake_window) {
+            Serial.println(ui_playing ? "[BLANK] Playback started - screen on"
+                                      : "[BLANK] Evening window - screen on");
+            resetScreenTimeout();
+        }
+        return;
+    }
+    if (ui_playing || awake_window) return;
+    if (now - last_touch_time < SCREEN_BLANK_IDLE_MS) return;
+
+    Serial.println("[BLANK] Idle with nothing playing - screen off");
+    lv_anim_delete(NULL, brightness_anim_cb);
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, NULL);
+    // From wherever auto-dim left it (it has normally run long before this).
+    const int from = !screen_dimmed ? brightness_level
+                   : nightNow()     ? constrain(night_level, 0, 100)
+                                    : constrain(brightness_dimmed, BRIGHTNESS_DIM_MIN, 100);
+    lv_anim_set_values(&anim, from, 0);
+    lv_anim_set_duration(&anim, 1500);
+    lv_anim_set_exec_cb(&anim, brightness_anim_cb);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_in);
+    lv_anim_start(&anim);
+    screen_dimmed  = true;
+    screen_blanked = true;
+}
+
 // ============================================================================
 // Playback Position
 // ============================================================================
@@ -137,11 +188,27 @@ void ev_play(lv_event_t* e) {
     if (d) d->isPlaying ? sonos.pause() : sonos.play();
 }
 
+// On radio (Glass theme only) the skip buttons step through the favourite
+// stations instead; a stream has no previous or next track.
+static bool radioFavoriteSkip(int dir) {
+    if (!radioModeActive() || !themeRadioSkipsFavorites()) return false;
+    SonosDevice* d = sonos.getCurrentDevice();
+    if (!d) return false;
+    String uri;
+    if (xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(30))) {
+        uri = d->currentURI;
+        xSemaphoreGive(sonos.getDeviceMutex());
+    }
+    return favoriteStep(uri, dir);
+}
+
 void ev_prev(lv_event_t* e) {
+    if (radioFavoriteSkip(-1)) return;
     sonos.previous();
 }
 
 void ev_next(lv_event_t* e) {
+    if (radioFavoriteSkip(1)) return;
     sonos.next();
 }
 
@@ -2247,6 +2314,10 @@ static void updateAlbumArtRequest(SonosDevice* d) {
         return;  // polling is mid-write; skip this UI tick (retries in ~200ms)
     }
 
+    // A station with no logo of its own (a favourite made from a bare stream
+    // URL reports none, playing or stopped): use the favourite's art.
+    if (d->isRadioStation && s_stationURL.length() == 0) s_stationURL = favoriteArtForUri(s_uri);
+
     // NTS 1/2: the show's picture stands in as the "song" art. It changes when
     // the show does, which the artChanged test below picks up like any new art.
     if (d->isRadioStation) {
@@ -2321,7 +2392,9 @@ static void updateAlbumArtRequest(SonosDevice* d) {
 
     // Show placeholder when device transitions to "Not Playing" (no active track)
     // Without this, the last track's art stays frozen when playback stops
-    bool has_track = (s_track.length() > 0);
+    // Only when the stream itself is gone too: a paused station can drop its
+    // title while the URI stays, and its art still belongs on screen then.
+    bool has_track = (s_track.length() > 0 || s_uri.length() > 0);
     if (had_track && !has_track) {
         Serial.println("[ART] Not playing - clearing art display");
         art_abort_download = true;  // Stop any in-progress download immediately
@@ -2703,6 +2776,7 @@ void updateUI() {
         lv_obj_center(lbl);  // MDI icons are optically centered — no offset needed
 
         ui_playing = d->isPlaying;
+        themeOnPlayState(ui_playing);
     }
 
     // Volume slider update

@@ -61,6 +61,13 @@
 #define DEFAULT_BRIGHTNESS      100     // Default brightness percentage
 #define DEFAULT_BRIGHTNESS_DIM  20      // Default dimmed brightness
 #define DEFAULT_AUTODIM_SEC     30      // Default auto-dim timeout (seconds)
+// Backlight fully off after this long untouched, but only while nothing is
+// playing, and never in the evening window [SCREEN_AWAKE_FROM_HOUR,
+// SCREEN_AWAKE_TO_HOUR) local time. Playback starting or the window opening
+// wakes it again. checkScreenBlank() in ui_handlers.cpp.
+#define SCREEN_BLANK_IDLE_MS    (10UL * 60 * 1000)
+#define SCREEN_AWAKE_FROM_HOUR  17
+#define SCREEN_AWAKE_TO_HOUR    22
 #define MIN_BRIGHTNESS          5       // Minimum brightness allowed
 #define MAX_BRIGHTNESS          100     // Maximum brightness
 
@@ -486,7 +493,7 @@
 // getInt() fallback, so anyone who has ever picked a theme keeps it. A fresh
 // flash does not erase NVS either, so this changes what NEW installs look like,
 // not what existing users wake up to.
-#define DEFAULT_THEME           2               // Amber
+#define DEFAULT_THEME           3               // Glass
 #define NVS_KEY_OTA_CHANNEL     "ota_channel"
 #define NVS_KEY_CACHED_DEVICE   "cached_dev"
 #define NVS_KEY_LYRICS          "lyrics"

@@ -492,7 +492,7 @@ void buildImmersivePlayer() {
     // network task, so nothing waits here).
     lv_obj_t* party = roundBtn(panel_right, AMB_IC_GROUPS, &font_icon_24,
                                IM_CHIP_X(3), IM_HEAD_Y + 6, IM_CHIP,
-                               [](lv_event_t* e) { (void)e; sonos.partyMode(); }, true);
+                               [](lv_event_t* e) { (void)e; startPartyMode(); }, true);
     lv_obj_set_ext_click_area(party, 6);
 
     lbl_lyrics_status = lv_label_create(panel_right);
@@ -592,7 +592,7 @@ void buildImmersivePlayer() {
     pressScale(btn_play);
     lv_obj_add_event_cb(btn_play, ev_play, LV_EVENT_CLICKED, NULL);
     lv_obj_t* ico_play = lv_label_create(btn_play);
-    lv_label_set_text(ico_play, MDI_PAUSE);
+    lv_label_set_text(ico_play, ui_playing ? MDI_PAUSE : MDI_PLAY);  // match ui_playing: updateUI only redraws on a change
     lv_obj_set_style_text_font(ico_play, &lv_font_mdi_32, 0);
     lv_obj_set_style_text_color(ico_play, COL_SCREEN, 0);
     lv_obj_center(ico_play);

@@ -128,6 +128,13 @@ void themeApplyArtGeometry(lv_obj_t* img);
 void buildClassicPlayer(void);     // ui_main_screen.cpp
 void buildImmersivePlayer(void);   // ui_theme_immersive.cpp
 void buildAmberPlayer(void);      // ui_theme_amber.cpp
+void buildGlassPlayer(void);      // ui_theme_amber.cpp (Amber layout, iOS styling)
+void glassOnPlayState(bool playing);   // ui_theme_amber.cpp
+
+// Glass: radio keeps prev/next, which step through the favourite stations.
+bool themeRadioSkipsFavorites(void);
+// Called by updateUI() when play/pause changes (Glass eases the art back).
+void themeOnPlayState(bool playing);
 
 // ── Amber overlays (ui_amber_overlays.cpp) ────────────────────────────────
 // The canvas draws Queue and Rooms OVER the player rather than as their own
@@ -138,6 +145,8 @@ void amberBuildOverlays(lv_obj_t* screen);
 bool amberShowQueue(void);
 bool amberShowRooms(void);
 void amberRefreshRooms(void);   // refill if open (rooms changed)
+void showBriefToast(const char* msg);  // pill at the top, gone after ~2.5s
+void startPartyMode(void);      // queue party mode + say so on screen
 void amberHideOverlay(void);
 // NTS: a QR code for `url` on the Amber shelf (nullptr/"" hides it). Returns
 // false, doing nothing, when the Amber player is not the one built.

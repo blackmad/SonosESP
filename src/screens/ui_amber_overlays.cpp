@@ -379,8 +379,8 @@ static void ovBuildRooms(lv_obj_t* parent) {
         (void)e;
         // Queued to the network task, which reads the speakers from the
         // topology - no scan, nothing blocks here.
-        sonos.partyMode();
         amberHideOverlay();
+        startPartyMode();
     }, LV_EVENT_CLICKED, NULL);
 
     ov_rooms_list = lv_obj_create(ov_rooms);
@@ -836,4 +836,64 @@ bool amberShowSleep(void) {
     lv_obj_move_foreground(ov_sleep);
     amberRefreshSleep();
     return true;
+}
+
+// ── Brief toast ─────────────────────────────────────────────────────────────
+// A pill on the top layer, so it shows over whatever screen is up, then fades.
+// One at a time: a second call replaces the text and restarts the clock.
+static lv_obj_t*   toast_box   = nullptr;
+static lv_obj_t*   toast_label = nullptr;
+static lv_timer_t* toast_timer = nullptr;
+
+static void toastGone(lv_anim_t* a) {
+    (void)a;
+    if (toast_box) lv_obj_delete(toast_box);
+    toast_box = toast_label = nullptr;
+}
+
+static void toastExpire(lv_timer_t* t) {
+    (void)t;
+    toast_timer = nullptr;
+    if (!toast_box) return;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, toast_box);
+    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+    lv_anim_set_duration(&a, 250);
+    lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)o, (lv_opa_t)v, 0); });
+    lv_anim_set_completed_cb(&a, toastGone);
+    lv_anim_start(&a);
+}
+
+void showBriefToast(const char* msg) {
+    if (toast_box) {
+        lv_anim_delete(toast_box, nullptr);
+        lv_obj_set_style_opa(toast_box, LV_OPA_COVER, 0);
+    } else {
+        toast_box = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(toast_box);
+        lv_obj_set_size(toast_box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(toast_box, AMB_RAISED, 0);
+        lv_obj_set_style_bg_opa(toast_box, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(toast_box, 1, 0);
+        lv_obj_set_style_border_color(toast_box, AMB_ACCENT_DIM, 0);
+        lv_obj_set_style_radius(toast_box, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_pad_hor(toast_box, SX(22), 0);
+        lv_obj_set_style_pad_ver(toast_box, SY(12), 0);
+        lv_obj_remove_flag(toast_box, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(toast_box, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_align(toast_box, LV_ALIGN_TOP_MID, 0, SY(16));
+        toast_label = lv_label_create(toast_box);
+        lv_obj_set_style_text_font(toast_label, &font_text_16, 0);
+        lv_obj_set_style_text_color(toast_label, AMB_TEXT, 0);
+    }
+    lv_label_set_text(toast_label, msg);
+    if (toast_timer) lv_timer_delete(toast_timer);
+    toast_timer = lv_timer_create(toastExpire, 2500, nullptr);
+    lv_timer_set_repeat_count(toast_timer, 1);
+}
+
+void startPartyMode(void) {
+    showBriefToast("Grouping all speakers...");
+    sonos.partyMode();
 }

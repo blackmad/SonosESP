@@ -41,18 +41,33 @@
 #include <ctype.h>
 
 // ── Grid ────────────────────────────────────────────────────────────────────
-#define AP_ART        344                  // artwork column width AND art edge
-#define AP_SHELF_Y    AP_ART               // 344
-#define AP_SHELF_H    (480 - AP_ART)       // 136
-#define AP_SHELF_PAD  20
+// Glass ("wide") moves the controls up beside a smaller cover and gives the
+// whole bottom of the screen to the shelf. The geometry below therefore reads
+// g_glass at each use; it is only ever set by the two builders.
+static bool g_glass = false;
+static void glassLayout(void);
+static int  gl_x_prev, gl_x_play, gl_x_next;   // transport columns, set by the builder
+#define GL_TILE       128                // Glass: favourite tile edge
 
-#define AP_R          370                  // right column content origin
-#define AP_RIGHT      778
+#define AP_ART        344                  // artwork column width AND art edge
+#define AP_ART_C      (g_glass ? 154 : AP_ART / 2)   // centre of the cover
+#define AP_SHELF_Y    (g_glass ? 308 : AP_ART)       // Amber 344
+#define AP_SHELF_H    (480 - AP_SHELF_Y)             // Amber 136, Glass 168
+#define AP_SHELF_W    (g_glass ? 800 : AP_ART)       // Glass: edge to edge
+#define AP_SHELF_PAD  (g_glass ? 28 : 20)
+
+#define AP_R          (g_glass ? 308 : 370) // right column content origin
+#define AP_RIGHT      (g_glass ? 772 : 778)
 #define AP_RW         (AP_RIGHT - AP_R)    // 408
 
-#define AP_HEAD_Y     18
-#define AP_HEAD_H     44
-#define AP_PILL_W     190                  // room pill; ends 12 short of the Party chip
+// 52px header controls (were 44): easier to hit on the 4". Same centre line
+// as before (y 40). Three chips now the queue button is gone, so the room
+// pill comes out wider than it was (224 vs 190).
+#define AP_HEAD_Y     (g_glass ? 28 : 14)
+#define AP_HEAD_H     (g_glass ? 44 : 52)
+#define AP_HEAD_GAP   8                    // between the chips
+#define AP_HEAD_CHIPS 3                    // party, favorites, settings
+#define AP_PILL_W     (AP_RW - AP_HEAD_CHIPS * AP_HEAD_H - (AP_HEAD_CHIPS - 1) * AP_HEAD_GAP - 12)
 // 80, not 92 (issue #159 -> #151). The artist line sat 22px above a title
 // whose font is 35px tall, leaving 7px of real clearance on the 4" - and LVGL
 // leaves a LONG_DOT label's TOP unclipped by design ("extra draw area to not
@@ -63,20 +78,22 @@
 // and puts the small text BELOW the large one. Amber inverted the order and
 // tightened the step, so it has been running on luck.
 //
-// The room pill ends at AP_HEAD_Y + AP_HEAD_H = 62, so there were 30px of dead
-// space above the artist and 7px below it. Moving up 12 spends some of the
-// former on the latter: clearance goes 7px -> 19px on the 4", 9px -> 24px on
-// the 7", and the pill still keeps an 18px gap.
-#define AP_ARTIST_Y   80
-#define AP_TITLE_Y    114
-#define AP_TITLE_H    78
-#define AP_ALBUM_Y    198
-#define AP_PROG_Y     230
-#define AP_TIME_Y     244
-#define AP_CTRL_Y     288
+// The room pill ended at 62 then, so there were 30px of dead space above the
+// artist and 7px below it. Moving up 12 spent some of the former on the
+// latter: clearance went 7px -> 19px on the 4", 9px -> 24px on the 7". The
+// header now ends at 66 (52px controls), leaving the pill a 14px gap.
+#define AP_ARTIST_Y   (g_glass ? 72 : 80)
+#define AP_TITLE_Y    (g_glass ? 84 : 114)
+#define AP_TITLE_H    (g_glass ? 42 : 78)
+#define AP_ALBUM_Y    (g_glass ? 130 : 198)
+#define AP_PROG_Y     (g_glass ? 158 : 230)
+#define AP_TIME_Y     (g_glass ? 168 : 244)
+#define AP_CTRL_Y     (g_glass ? 186 : 288)
 #define AP_CTRL_H     78
-#define AP_VOL_Y      404
+#define AP_VOL_Y      (g_glass ? 258 : 404)   // Glass: row ends with the cover, 280
 
+static lv_obj_t* g_art_box = nullptr;   // Glass: rounded, clipped frame around img_album
+static lv_obj_t* ap_shelf_fav  = nullptr;   // Glass: favourite tiles while paused
 static lv_obj_t* ap_shelf_next = nullptr;   // the "NEXT" block
 static lv_obj_t* ap_next_rule  = nullptr;   // the hairline after "NEXT"
 static lv_obj_t* ap_shelf_qr_box = nullptr; // NTS: light card holding the QR
@@ -126,6 +143,41 @@ static void shelfSwapCb(lv_timer_t*) {
         return;
     }
     if (ap_shelf_clock) lv_obj_set_hidden(ap_shelf_clock, true);
+
+    glassLayout();
+
+    // Glass: nothing loaded means no position to show - drop the bar and the
+    // two zero clocks rather than draw "0:00 / -0:00". Radio mode owns them
+    // while a station is on.
+    if (g_glass && !radioModeActive()) {
+        const bool idle = ui_title.isEmpty();
+        if (slider_progress)    lv_obj_set_hidden(slider_progress, idle);
+        if (lbl_time)           lv_obj_set_hidden(lbl_time, idle);
+        if (lbl_time_remaining) lv_obj_set_hidden(lbl_time_remaining, idle);
+    }
+
+    // Glass: while paused, or on a station with nothing else to show there,
+    // the shelf offers other favourites - one tap to switch.
+    if (ap_shelf_fav) {
+        lv_obj_t* lyr0 = lv_obj_get_child(ap_lyric_slot, 0);
+        const bool lyrics_on = lyr0 && !lv_obj_is_hidden(lyr0);
+        const bool want = !lyrics_on && !ap_qr_url[0] && (!ui_playing || radioModeActive());
+        int shown = 0;
+        if (want) {
+            String uri;
+            SonosDevice* d = sonos.getCurrentDevice();
+            if (d && xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(20))) {
+                uri = d->currentURI;
+                xSemaphoreGive(sonos.getDeviceMutex());
+            }
+            shown = favShelfRefresh(ap_shelf_fav, uri, 24, SMIN(GL_TILE), false);
+        }
+        lv_obj_set_hidden(ap_shelf_fav, shown == 0);
+        if (shown) {
+            lv_obj_set_hidden(ap_shelf_next, true);
+            return;
+        }
+    }
     lv_obj_set_hidden(ap_lyric_slot, false);
 
     lv_obj_t* lyr = lv_obj_get_child(ap_lyric_slot, 0);
@@ -227,7 +279,7 @@ static void shelfClockTick(void) {
 
     // +1 so the bar is full on :59 rather than one step short of the minute.
     if (ap_clk_sec) {
-        const int32_t w = SX(AP_ART - AP_SHELF_PAD * 2) * (t.tm_sec + 1) / 60;
+        const int32_t w = SX(AP_SHELF_W - AP_SHELF_PAD * 2) * (t.tm_sec + 1) / 60;
         lv_obj_set_width(ap_clk_sec, w > 1 ? w : 1);
     }
 }
@@ -250,17 +302,22 @@ static void shelfClockTick(void) {
 static void spFitLyric(lv_obj_t* lbl, const char* text) {
     if (!lbl || !text || !*text) return;
 
-    static const lv_font_t* const ladder[] = {
+    static const lv_font_t* const ladder_amber[] = {
         &font_text_20, &font_text_16, &font_text_14, &font_text_12
     };
+    // Glass gives lyrics the full width of the screen: read from across the room.
+    static const lv_font_t* const ladder_glass[] = {
+        &font_text_32, &font_text_24, &font_text_20, &font_text_16
+    };
+    const lv_font_t* const* ladder = g_glass ? ladder_glass : ladder_amber;
     const int32_t w = lv_obj_get_width(lbl);
     const int32_t h = lv_obj_get_height(lbl);
     if (w <= 0 || h <= 0) return;   // not laid out yet
 
-    for (uint8_t i = 0; i < sizeof(ladder) / sizeof(ladder[0]); i++) {
+    for (uint8_t i = 0; i < (sizeof(ladder_amber) / sizeof(ladder_amber[0])); i++) {
         lv_point_t sz;
         lv_text_get_size(&sz, text, ladder[i], 0, 0, w, LV_TEXT_FLAG_NONE);
-        if (sz.y <= h || i == sizeof(ladder) / sizeof(ladder[0]) - 1) {
+        if (sz.y <= h || i == (sizeof(ladder_amber) / sizeof(ladder_amber[0])) - 1) {
             lv_obj_set_style_text_font(lbl, ladder[i], 0);
             return;
         }
@@ -278,6 +335,8 @@ static void ap_screen_deleted(lv_event_t*) {
     ap_qr_url[0]  = '\0';
     ap_lyric_slot = nullptr;
     ap_lyric_cur  = nullptr;
+    g_art_box     = nullptr;
+    if (ap_shelf_fav) { ap_shelf_fav = nullptr; favShelfForget(); }
 }
 
 // ── NTS QR code on the shelf ────────────────────────────────────────────────
@@ -290,7 +349,7 @@ static void ap_screen_deleted(lv_event_t*) {
 bool amberShelfQr(const char* url) {
     if (!ap_shelf_next) return false;
     const bool show = url && *url;
-    const int  shelf_w = AP_ART - AP_SHELF_PAD * 2;    // 304
+    const int  shelf_w = AP_SHELF_W - AP_SHELF_PAD * 2;    // Amber 304
     const int  box     = AP_SHELF_H - 20;              // 116: light card
     const int  pad     = 6;                            // quiet zone inside it
     const int  text_w  = show ? shelf_w - box - 14 : shelf_w;
@@ -299,7 +358,7 @@ bool amberShelfQr(const char* url) {
         ap_shelf_qr_box = lv_obj_create(ap_shelf_next);
         lv_obj_remove_style_all(ap_shelf_qr_box);
         lv_obj_set_size(ap_shelf_qr_box, SMIN(box), SMIN(box));
-        lv_obj_set_pos(ap_shelf_qr_box, SX(AP_ART - AP_SHELF_PAD) - SMIN(box),
+        lv_obj_set_pos(ap_shelf_qr_box, SX(AP_SHELF_W - AP_SHELF_PAD) - SMIN(box),
                        (SY(AP_SHELF_H) - SMIN(box)) / 2);
         lv_obj_set_style_bg_color(ap_shelf_qr_box, lv_color_hex(0xEDE9E1), 0);
         lv_obj_set_style_bg_opa(ap_shelf_qr_box, LV_OPA_COVER, 0);
@@ -336,6 +395,48 @@ static void pressFade(lv_obj_t* b) {
     lv_obj_set_style_bg_color(b, AMB_RAISED, LV_STATE_PRESSED);
 }
 
+// ── Glass variant ───────────────────────────────────────────────────────────
+// The same layout and the same shelf (lyrics, next-up, NTS QR, clock), drawn
+// the iOS way: blurred artwork behind a dark scrim, rounded art with a shadow
+// that eases back when paused, bare white glyphs instead of carded chips, white
+// at falling opacities instead of gold, a frosted play disc, and volume as
+// - / slider / +. Set by the two public builders below; read while building.
+#define GL_ART        252                // cover edge (wide layout)
+#define GL_ART_XY     28                 // the one margin
+#define GL_ART_PAUSED 218                // transform scale when paused (~85%)
+#define GL_WHITE      lv_color_hex(0xFFFFFF)
+#define GL_FROST      LV_OPA_20          // frosted fill on the scrim
+
+static void glassFrost(lv_obj_t* b) {
+    lv_obj_set_style_bg_color(b, GL_WHITE, 0);
+    lv_obj_set_style_bg_opa(b, GL_FROST, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_40, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+}
+
+// Paused art eases back to ~85%; playing brings it forward. Called from
+// updateUI() on a play-state change (themeOnPlayState).
+void glassOnPlayState(bool playing) {
+    if (!g_glass || !g_art_box) return;
+    // The cover no longer eases back when paused: shrunk, its edges left the
+    // margins everything else lines up on. Kept as a hook for the next idea.
+    const int32_t to   = LV_SCALE_NONE;
+    (void)playing;
+    const int32_t from = lv_obj_get_style_transform_scale_x(g_art_box, LV_PART_MAIN);
+    if (from == to) return;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, g_art_box);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, 320);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, [](void* o, int32_t v) {
+        lv_obj_set_style_transform_scale((lv_obj_t*)o, v, 0);
+    });
+    lv_anim_start(&a);
+}
+
 // Round icon button: the 44px card-backed chips in the header, and the bare
 // transport glyphs, differ only in whether they carry a surface.
 static lv_obj_t* roundBtn(lv_obj_t* parent, const char* icon, const lv_font_t* font,
@@ -347,7 +448,14 @@ static lv_obj_t* roundBtn(lv_obj_t* parent, const char* icon, const lv_font_t* f
     lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_pad_all(b, 0, 0);
-    if (carded) {
+    if (carded && g_glass) {
+        // Bare glyph; a faint frost only while pressed.
+        lv_obj_set_style_bg_color(b, GL_WHITE, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_20, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(b, 0, 0);
+        icon_col = GL_WHITE;
+    } else if (carded) {
         lv_obj_set_style_bg_color(b, AMB_CARD, 0);
         lv_obj_set_style_border_color(b, AMB_BORDER, 0);
         lv_obj_set_style_border_width(b, 1, 0);
@@ -382,6 +490,20 @@ static lv_obj_t* amberSlider(lv_obj_t* parent, int x, int y, int w,
     lv_obj_set_style_border_color(s, AMB_BG, LV_PART_KNOB);
     lv_obj_set_style_border_width(s, SMIN(3), LV_PART_KNOB);
     lv_obj_set_style_pad_all(s, SMIN(6), LV_PART_KNOB);
+    if (g_glass) {
+        // Capsule: white on frosted white, a plain white knob.
+        lv_obj_set_style_bg_color(s, GL_WHITE, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s, LV_OPA_30, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s, GL_WHITE, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(s, GL_WHITE, LV_PART_KNOB);
+        lv_obj_set_style_border_width(s, 0, LV_PART_KNOB);
+        lv_obj_set_style_pad_all(s, SMIN(5), LV_PART_KNOB);
+        // Knob only while a finger is on it: a resting bar is just a line.
+        lv_obj_set_style_bg_opa(s, LV_OPA_TRANSP, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB | LV_STATE_PRESSED);
+        lv_obj_set_height(s, SY(4));
+        lv_obj_set_ext_click_area(s, SMIN(14));
+    }
     if (cb) lv_obj_add_event_cb(s, cb, LV_EVENT_ALL, NULL);
     return s;
 }
@@ -418,10 +540,78 @@ void amberRestoreTrackLabels(void) {
     }
 }
 
+// ── Glass: live layout ──────────────────────────────────────────────────────
+// The right column is a stack whose height depends on the text in it: a title
+// of one or two lines, an artist line or none, a progress bar or none. Stacked
+// from the title down, then the transport is centred in whatever is left above
+// the volume row. Runs from the shelf timer; each move is skipped when nothing
+// changed, so a still screen does no work.
+static void glassPlace(lv_obj_t* o, int32_t x, int32_t y) {
+    if (o && (lv_obj_get_x(o) != x || lv_obj_get_y(o) != y)) lv_obj_set_pos(o, x, y);
+}
+static void glassHeight(lv_obj_t* o, int32_t h) {
+    if (o && lv_obj_get_style_height(o, LV_PART_MAIN) != h) lv_obj_set_height(o, h);
+}
+
+static void glassLayout(void) {
+    if (!g_glass || !lbl_title || !btn_play) return;
+    const int32_t x = SX(AP_R);
+
+    const lv_font_t* tf = &font_text_32;
+    const int32_t lh = lv_font_get_line_height(tf);
+    lv_point_t sz;
+    lv_text_get_size(&sz, lv_label_get_text(lbl_title), tf, 0, 0, SX(AP_RW), LV_TEXT_FLAG_NONE);
+    const int32_t th = LV_MIN(LV_MAX(sz.y, lh), 2 * lh);
+    int32_t y = SY(AP_TITLE_Y);
+    glassPlace(lbl_title, x, y);
+    glassHeight(lbl_title, th);
+    y += th;
+
+    // The artist, under the title. Radio's "Live Radio" placeholder says
+    // nothing the station name does not, so it is dropped.
+    if (lbl_artist) {
+        const char* a = lv_label_get_text(lbl_artist);
+        const bool show = a && *a && strcmp(a, "Live Radio") != 0;
+        if (lv_obj_is_hidden(lbl_artist) == show) lv_obj_set_hidden(lbl_artist, !show);
+        glassHeight(lbl_artist, lv_font_get_line_height(&font_text_16));
+        if (show) {
+            y += SY(2);
+            glassPlace(lbl_artist, x, y);
+            y += lv_font_get_line_height(&font_text_16);
+        }
+    }
+    if (lbl_album && !lv_obj_is_hidden(lbl_album)) lv_obj_set_hidden(lbl_album, true);
+
+    if (slider_progress && !lv_obj_is_hidden(slider_progress)) {
+        y += SY(18);
+        glassPlace(slider_progress, x, y);
+        y += SY(4) + SY(6);
+        glassPlace(lbl_time, x, y);
+        if (lbl_time_remaining)
+            glassPlace(lbl_time_remaining, SX(AP_RIGHT - 60), y);
+        y += SY(18);
+    }
+
+    // Transport, centred between the text and the volume row.
+    const int32_t vol_top = SY(AP_VOL_Y) - SMIN(22);
+    const int32_t pd = lv_obj_get_style_height(btn_play, LV_PART_MAIN);
+    int32_t cy = (y + vol_top) / 2;
+    if (cy - pd / 2 < y + SY(4)) cy = y + SY(4) + pd / 2;
+    // x comes from the builder: lv_obj_get_x() reads 0 until LVGL's first
+    // layout pass, which put the whole row in the left corner.
+    glassPlace(btn_play, SX(gl_x_play), cy - pd / 2);
+    if (btn_prev) glassPlace(btn_prev, SX(gl_x_prev), cy - lv_obj_get_style_height(btn_prev, LV_PART_MAIN) / 2);
+    if (btn_next) glassPlace(btn_next, SX(gl_x_next), cy - lv_obj_get_style_height(btn_next, LV_PART_MAIN) / 2);
+}
+
 // ── Builder ─────────────────────────────────────────────────────────────────
-void buildAmberPlayer() {
+static void buildAmberCommon();
+void buildAmberPlayer() { g_glass = false; buildAmberCommon(); }
+void buildGlassPlayer() { g_glass = true;  buildAmberCommon(); }
+
+static void buildAmberCommon() {
     scr_main = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr_main, AMB_BG, 0);
+    lv_obj_set_style_bg_color(scr_main, g_glass ? lv_color_hex(0x000000) : AMB_BG, 0);
     lv_obj_set_style_pad_all(scr_main, 0, 0);
     lv_obj_set_style_border_width(scr_main, 0, 0);
     lv_obj_set_scrollable(scr_main, false);
@@ -432,6 +622,17 @@ void buildAmberPlayer() {
     lv_obj_set_size(img_blur_bg, SX(800), SY(480));
     lv_obj_set_pos(img_blur_bg, 0, 0);
     lv_obj_set_hidden(img_blur_bg, true);
+    if (g_glass) {
+        // Dark scrim over the blurred art: keeps white text readable on a
+        // pale sleeve (FIP's grey) without losing the colour.
+        lv_obj_t* scrim = lv_obj_create(scr_main);
+        lv_obj_remove_style_all(scrim);
+        lv_obj_set_size(scrim, SX(800), SY(480));
+        lv_obj_set_style_bg_color(scrim, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(scrim, LV_OPA_50, 0);
+        lv_obj_remove_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(scrim, LV_OBJ_FLAG_SCROLLABLE);
+    }
 
     // Transparent layers, matching Classic's parenting so setLineInMode() and
     // setTvAudioMode() keep working untouched.
@@ -450,13 +651,38 @@ void buildAmberPlayer() {
     panel_right = mkLayer();
 
     // ── Left column ground ──────────────────────────────────────────────────
-    lv_obj_t* col = ambRect(panel_art, AP_ART, 480, AMB_BG_ART);
-    lv_obj_set_pos(col, 0, 0);
-    lv_obj_t* col_edge = ambRect(panel_art, 1, 480, AMB_LINE);
-    lv_obj_set_pos(col_edge, SX(AP_ART), 0);
+    if (!g_glass) {
+        lv_obj_t* col = ambRect(panel_art, AP_ART, 480, AMB_BG_ART);
+        lv_obj_set_pos(col, 0, 0);
+        lv_obj_t* col_edge = ambRect(panel_art, 1, 480, AMB_LINE);
+        lv_obj_set_pos(col_edge, SX(AP_ART), 0);
+    }
 
-    // ── Artwork, edge to edge ───────────────────────────────────────────────
-    img_album = lv_image_create(panel_art);
+    // ── Artwork, edge to edge (Glass: a rounded, shadowed card) ─────────────
+    lv_obj_t* art_parent = panel_art;
+    if (g_glass) {
+        // The image is scaled from its 420px decode, and lv_image cannot round
+        // a scaled image's corners, so the rounding comes from this frame.
+        g_art_box = lv_obj_create(panel_art);
+        lv_obj_remove_style_all(g_art_box);
+        lv_obj_set_size(g_art_box, SMIN(GL_ART), SMIN(GL_ART));
+        lv_obj_set_pos(g_art_box, SX(GL_ART_XY), SY(GL_ART_XY));
+        lv_obj_set_style_radius(g_art_box, SMIN(18), 0);
+        lv_obj_set_style_clip_corner(g_art_box, true, 0);
+        lv_obj_set_style_bg_color(g_art_box, GL_WHITE, 0);
+        lv_obj_set_style_bg_opa(g_art_box, LV_OPA_10, 0);
+        lv_obj_set_style_shadow_width(g_art_box, SMIN(36), 0);
+        lv_obj_set_style_shadow_offset_y(g_art_box, SMIN(12), 0);
+        lv_obj_set_style_shadow_color(g_art_box, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_opa(g_art_box, LV_OPA_50, 0);
+        lv_obj_set_style_transform_pivot_x(g_art_box, LV_PCT(50), 0);
+        lv_obj_set_style_transform_pivot_y(g_art_box, LV_PCT(50), 0);
+        lv_obj_set_style_transform_scale(g_art_box, LV_SCALE_NONE, 0);
+        lv_obj_remove_flag(g_art_box, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(g_art_box, LV_OBJ_FLAG_CLICKABLE);
+        art_parent = g_art_box;
+    }
+    img_album = lv_image_create(art_parent);
     lv_obj_set_size(img_album, SMIN(AP_ART), SMIN(AP_ART));
     lv_obj_set_pos(img_album, 0, 0);
     lv_obj_set_style_radius(img_album, 0, 0);
@@ -467,7 +693,7 @@ void buildAmberPlayer() {
     lv_label_set_text(art_placeholder, AMB_IC_MUSIC);
     lv_obj_set_style_text_font(art_placeholder, &font_icon_32, 0);
     lv_obj_set_style_text_color(art_placeholder, AMB_TEXT3, 0);
-    lv_obj_set_pos(art_placeholder, SX(AP_ART / 2 - 16), SY(AP_ART / 2 - 16));
+    lv_obj_set_pos(art_placeholder, SX(AP_ART_C - 16), SY(AP_ART_C - 16));
 
     // Mode heroes (line-in / TV), centred on the artwork square.
     struct { lv_obj_t** icon; lv_obj_t** sub; const char* glyph; const char* text; } modes[] = {
@@ -479,7 +705,7 @@ void buildAmberPlayer() {
         lv_label_set_text(*m.icon, m.glyph);
         lv_obj_set_style_text_font(*m.icon, &lv_font_mdi_80, 0);
         lv_obj_set_style_text_color(*m.icon, AMB_ACCENT, 0);
-        lv_obj_set_pos(*m.icon, SX(AP_ART / 2 - 40), SY(AP_ART / 2 - 60));
+        lv_obj_set_pos(*m.icon, SX(AP_ART_C - 40), SY(AP_ART_C - 60));
         lv_obj_set_hidden(*m.icon, true);
 
         *m.sub = lv_label_create(panel_art);
@@ -487,21 +713,34 @@ void buildAmberPlayer() {
         lv_obj_set_style_text_font(*m.sub, &font_text_14, 0);
         lv_obj_set_style_text_color(*m.sub, AMB_TEXT3, 0);
         lv_obj_set_style_text_letter_space(*m.sub, 3, 0);
-        lv_obj_set_pos(*m.sub, SX(AP_ART / 2 - 44), SY(AP_ART / 2 + 40));
+        lv_obj_set_pos(*m.sub, SX(AP_ART_C - 44), SY(AP_ART_C + 40));
         lv_obj_set_hidden(*m.sub, true);
     }
 
     // ── Shelf: the divider, then Next-up and lyrics stacked in the same box ──
-    lv_obj_t* shelf_rule = ambRect(panel_art, AP_ART, 1, AMB_LINE);
-    lv_obj_set_pos(shelf_rule, 0, SY(AP_SHELF_Y));
+    if (!g_glass) {
+        lv_obj_t* shelf_rule = ambRect(panel_art, AP_ART, 1, AMB_LINE);
+        lv_obj_set_pos(shelf_rule, 0, SY(AP_SHELF_Y));
+    }
 
+    if (g_glass) {
+        // The band: a slightly darker strip across the whole bottom.
+        lv_obj_t* band = lv_obj_create(panel_art);
+        lv_obj_remove_style_all(band);
+        lv_obj_set_size(band, SX(800), SY(AP_SHELF_H));
+        lv_obj_set_pos(band, 0, SY(AP_SHELF_Y));
+        lv_obj_set_style_bg_color(band, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(band, LV_OPA_TRANSP, 0);   // space, not a box
+        lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(band, LV_OBJ_FLAG_SCROLLABLE);
+    }
     ap_shelf_next = lv_obj_create(panel_art);
     lv_obj_remove_style_all(ap_shelf_next);
-    lv_obj_set_size(ap_shelf_next, SX(AP_ART), SY(AP_SHELF_H));
+    lv_obj_set_size(ap_shelf_next, SX(AP_SHELF_W), SY(AP_SHELF_H));
     lv_obj_set_pos(ap_shelf_next, 0, SY(AP_SHELF_Y));
     lv_obj_set_scrollable(ap_shelf_next, false);
 
-    const int shelf_w = AP_ART - AP_SHELF_PAD * 2;   // 304
+    const int shelf_w = AP_SHELF_W - AP_SHELF_PAD * 2;   // Amber 304
 
     lbl_next_header = ambCaption(ap_shelf_next, AMB_TEXT3, "NEXT", 3);
     lv_obj_set_pos(lbl_next_header, SX(AP_SHELF_PAD), SY(22));
@@ -540,7 +779,7 @@ void buildAmberPlayer() {
     // lyrics.cpp.
     ap_lyric_slot = lv_obj_create(panel_art);
     lv_obj_remove_style_all(ap_lyric_slot);
-    lv_obj_set_size(ap_lyric_slot, SX(AP_ART), SY(AP_SHELF_H));
+    lv_obj_set_size(ap_lyric_slot, SX(AP_SHELF_W), SY(AP_SHELF_H));
     lv_obj_set_pos(ap_lyric_slot, 0, SY(AP_SHELF_Y));
     lv_obj_set_scrollable(ap_lyric_slot, false);
     lv_obj_set_clickable(ap_lyric_slot, false);
@@ -552,7 +791,7 @@ void buildAmberPlayer() {
         lv_obj_set_style_bg_grad_opa(lyr, LV_OPA_TRANSP, 0);
         lv_obj_set_style_radius(lyr, 0, 0);
         lv_obj_set_style_pad_all(lyr, 0, 0);
-        lv_obj_set_size(lyr, SX(AP_ART), SY(AP_SHELF_H - 14));
+        lv_obj_set_size(lyr, SX(AP_SHELF_W), SY(AP_SHELF_H - 14));
         // Pin it to the top of the slot. createLyricsOverlay() bottom-aligns with
         // a -30 offset, which for a 122-tall block in a 136-tall slot put its top
         // edge 16px ABOVE the slot — so the first row was clipped by the shelf's
@@ -591,9 +830,10 @@ void buildAmberPlayer() {
         // per line by spFitLyric(). LONG_DOT stays as a backstop only — at the
         // bottom of the ladder the box holds far more than any sung line, so it
         // should never actually trim.
-        const lv_font_t* fonts[3] = { &font_text_12, &font_text_20, &font_text_12 };
+        const lv_font_t* fonts[3] = { &font_text_12, &font_text_20,
+                                      g_glass ? &font_text_20 : &font_text_12 };
         const lv_color_t cols[3]  = { AMB_TEXT3, AMB_TEXT_HI, AMB_TEXT2 };
-        const int        rows[3]  = { 0,             78,            20 };
+        const int        rows[3]  = { 0, g_glass ? 100 : 78, g_glass ? 28 : 20 };
         for (int i = 0; i < 3; i++) {
             lv_obj_t* l = lv_obj_get_child(lyr, i);
             if (!l) continue;
@@ -615,7 +855,7 @@ void buildAmberPlayer() {
     // LVGL stack the rows keeps the digits and their box together on both.
     ap_shelf_clock = lv_obj_create(panel_art);
     lv_obj_remove_style_all(ap_shelf_clock);
-    lv_obj_set_size(ap_shelf_clock, SX(AP_ART), SY(AP_SHELF_H));
+    lv_obj_set_size(ap_shelf_clock, SX(AP_SHELF_W), SY(AP_SHELF_H));
     lv_obj_set_pos(ap_shelf_clock, 0, SY(AP_SHELF_Y));
     lv_obj_set_scrollable(ap_shelf_clock, false);
     lv_obj_set_clickable(ap_shelf_clock, false);
@@ -721,6 +961,24 @@ void buildAmberPlayer() {
     lv_obj_set_style_text_color(lbl_lyrics_status, AMB_TEXT3, 0);
     lv_obj_set_style_text_font(lbl_lyrics_status, &font_text_12, 0);
 
+    if (g_glass) {
+        ap_shelf_fav = lv_obj_create(panel_art);
+        lv_obj_remove_style_all(ap_shelf_fav);
+        // Edge to edge and scrollable sideways; the 28px margin is padding, so
+        // the first tile lines up with the cover and the sixth peeks in.
+        lv_obj_set_size(ap_shelf_fav, SX(800), SMIN(GL_TILE));
+        lv_obj_set_pos(ap_shelf_fav, 0, SY(480 - GL_ART_XY) - SMIN(GL_TILE));
+        lv_obj_set_flex_flow(ap_shelf_fav, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(ap_shelf_fav, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_left(ap_shelf_fav, SX(GL_ART_XY), 0);
+        lv_obj_set_style_pad_right(ap_shelf_fav, SX(GL_ART_XY), 0);
+        lv_obj_set_style_pad_column(ap_shelf_fav, SX(16), 0);
+        lv_obj_set_scroll_dir(ap_shelf_fav, LV_DIR_HOR);
+        lv_obj_set_scrollbar_mode(ap_shelf_fav, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_add_event_cb(ap_shelf_fav, [](lv_event_t*) { Serial.println("[FAV] row scroll began (tap cancelled)"); }, LV_EVENT_SCROLL_BEGIN, NULL);
+        lv_obj_set_hidden(ap_shelf_fav, true);
+    }
     ap_shelf_timer = lv_timer_create(shelfSwapCb, 200, nullptr);
 
     // ── Right column header ─────────────────────────────────────────────────
@@ -733,15 +991,21 @@ void buildAmberPlayer() {
     lv_obj_set_style_border_width(pill, 1, 0);
     lv_obj_set_style_shadow_width(pill, 0, 0);
     lv_obj_set_style_pad_all(pill, 0, 0);
+    if (g_glass) {
+        // Plain text, flush with the column edge: a capsule here was the
+        // heaviest thing on the screen. Frost shows only under a finger.
+        glassFrost(pill);
+        lv_obj_set_style_bg_opa(pill, LV_OPA_TRANSP, 0);
+    }
     // A row: dot, name, chevron. The padding puts them where their absolute
     // positions used to be. The battery badge sat between name and chevron
     // until v2.0.7; it now has the bottom row, with the sleep timer.
     lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_left(pill, SX(14), 0);
+    lv_obj_set_style_pad_left(pill, g_glass ? 0 : SX(14), 0);
     lv_obj_set_style_pad_right(pill, SX(7), 0);
     lv_obj_set_style_pad_column(pill, SX(8), 0);
-    pressFade(pill);
+    if (!g_glass) pressFade(pill);
     lv_obj_add_event_cb(pill, ev_devices, LV_EVENT_CLICKED, NULL);
 
     // Green is reserved for live playback state - this dot, and a healthy
@@ -756,37 +1020,44 @@ void buildAmberPlayer() {
     lv_label_set_long_mode(lbl_device_name, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_color(lbl_device_name, AMB_TEXT, 0);
     lv_obj_set_style_text_font(lbl_device_name, &font_text_14, 0);
+    if (g_glass) lv_obj_set_style_text_color(lbl_device_name, GL_WHITE, 0);
 
     lv_obj_t* chev = lv_label_create(pill);
     lv_label_set_text(chev, AMB_IC_CHEV);
     lv_obj_set_style_text_font(chev, &font_icon_16, 0);
     lv_obj_set_style_text_color(chev, AMB_TEXT3, 0);
+    if (g_glass) {
+        // Text, not a box: the row hugs the name so the chevron follows it.
+        lv_obj_set_flex_grow(lbl_device_name, 0);
+        lv_obj_set_width(lbl_device_name, LV_SIZE_CONTENT);
+        lv_obj_set_style_max_width(lbl_device_name, SX(AP_PILL_W - 40), 0);
+        lv_obj_set_width(pill, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_right(pill, SX(10), 0);
+        lv_obj_set_style_text_opa(chev, LV_OPA_60, 0);
+    }
 
-    // Party / favorites / queue / settings, right-aligned in that order. (No LRC
-    // lyrics-indicator chip: btn_lyrics stays NULL, which updateLyricsStatus()
-    // already handles.)
-    const int chip = AP_HEAD_H, gap = 10;
+    // Party / favorites / settings, right-aligned in that order. (No LRC
+    // lyrics-indicator chip, and no queue button - unused, removed; btn_lyrics
+    // and btn_queue stay NULL, which every user of them already handles.)
+    const int chip = AP_HEAD_H, gap = AP_HEAD_GAP;
+    btn_queue = nullptr;   // the builder contract: assign every global, even to NULL
     // Party mode: one tap groups every speaker with this room. Queued to the
     // network task, so the tap returns at once; the room pill picks up the new
     // group when the topology refresh lands.
     lv_obj_t* party = roundBtn(panel_right, AMB_IC_GROUPS, &font_icon_24,
-                               AP_RIGHT - chip * 4 - gap * 3, AP_HEAD_Y, chip,
-                               [](lv_event_t* e) { (void)e; sonos.partyMode(); }, true, AMB_TEXT2);
-    lv_obj_set_ext_click_area(party, 5);   // 10px gap to the star: 5 a side
+                               AP_RIGHT - chip * 3 - gap * 2, AP_HEAD_Y, chip,
+                               [](lv_event_t* e) { (void)e; startPartyMode(); }, true, AMB_TEXT2);
+    lv_obj_set_ext_click_area(party, 8);
     lv_obj_t* fav = roundBtn(panel_right, AMB_IC_STAR, &font_icon_24,
-                             AP_RIGHT - chip * 3 - gap * 2, AP_HEAD_Y, chip,
+                             AP_RIGHT - chip * 2 - gap, AP_HEAD_Y, chip,
                              [](lv_event_t* e) { (void)e; openFavorites(); }, true, AMB_TEXT2);
     lv_obj_set_ext_click_area(fav, 8);
 
-    btn_queue = roundBtn(panel_right, AMB_IC_QUEUE, &font_icon_24,
-                         AP_RIGHT - chip * 2 - gap, AP_HEAD_Y, chip, ev_queue, true, AMB_TEXT2);
-    lv_obj_set_ext_click_area(btn_queue, 8);
-    // The gear had no ext_click_area while the queue button beside it gets 8
+    // The gear had no ext_click_area while the queue button beside it got 8
     // (#203). It sits hard in the top-right corner, where GT911 reports land
     // slightly outside the glyph, so it was the one header control people
-    // missed. Same 8px as its neighbour - the corner means the extra area on
-    // the top and right simply falls off-screen and costs nothing, while the
-    // left and bottom edges gain the margin that was missing.
+    // missed. The corner means the extra area on the top and right simply
+    // falls off-screen and costs nothing.
     lv_obj_t* gear = roundBtn(panel_right, AMB_IC_GEAR, &font_icon_24,
              AP_RIGHT - chip, AP_HEAD_Y, chip, ev_settings, true, AMB_TEXT2);
     lv_obj_set_ext_click_area(gear, 8);
@@ -809,9 +1080,10 @@ void buildAmberPlayer() {
     // text actually overflows, so anything that fits still sits perfectly still.
     lv_label_set_long_mode(lbl_artist, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_label_set_text(lbl_artist, "");
-    lv_obj_set_style_text_color(lbl_artist, AMB_ACCENT, 0);
-    lv_obj_set_style_text_font(lbl_artist, &font_text_12, 0);
-    lv_obj_set_style_text_letter_space(lbl_artist, 3, 0);
+    lv_obj_set_style_text_color(lbl_artist, g_glass ? GL_WHITE : AMB_ACCENT, 0);
+    lv_obj_set_style_text_font(lbl_artist, g_glass ? &font_text_16 : &font_text_12, 0);
+    lv_obj_set_style_text_letter_space(lbl_artist, g_glass ? 0 : 3, 0);
+    if (g_glass) lv_obj_set_style_text_opa(lbl_artist, LV_OPA_70, 0);
 
     // WRAP, not SCROLL_CIRCULAR: the canvas note is explicit that the title
     // should break to a second line and truncate rather than scroll past the
@@ -821,7 +1093,7 @@ void buildAmberPlayer() {
     lv_obj_set_size(lbl_title, SX(AP_RW), SY(AP_TITLE_H));
     lv_label_set_long_mode(lbl_title, LV_LABEL_LONG_DOT);
     lv_label_set_text(lbl_title, "Not Playing");
-    lv_obj_set_style_text_color(lbl_title, AMB_TEXT, 0);
+    lv_obj_set_style_text_color(lbl_title, g_glass ? GL_WHITE : AMB_TEXT, 0);
     lv_obj_set_style_text_font(lbl_title, &font_text_32, 0);
 
     lbl_album = lv_label_create(panel_right);
@@ -829,11 +1101,13 @@ void buildAmberPlayer() {
     lv_obj_set_size(lbl_album, SX(AP_RW), lv_font_get_line_height(&font_text_14));
     lv_label_set_long_mode(lbl_album, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_label_set_text(lbl_album, "");
-    lv_obj_set_style_text_color(lbl_album, AMB_TEXT3, 0);
+    lv_obj_set_style_text_color(lbl_album, g_glass ? GL_WHITE : AMB_TEXT3, 0);
+    if (g_glass) lv_obj_set_style_text_opa(lbl_album, LV_OPA_60, 0);
     lv_obj_set_style_text_font(lbl_album, &font_text_14, 0);
 
     // ── Progress ────────────────────────────────────────────────────────────
-    slider_progress = amberSlider(panel_right, AP_R, AP_PROG_Y, AP_RW, AMB_ACCENT, ev_progress);
+    slider_progress = amberSlider(panel_right, AP_R, AP_PROG_Y, AP_RW,
+                                  g_glass ? GL_WHITE : AMB_ACCENT, ev_progress);
     // Overrides amberSlider()'s 0-100, which is right for the volume below and
     // far too coarse for a track position — see PROGRESS_SLIDER_MAX.
     lv_slider_set_range(slider_progress, 0, PROGRESS_SLIDER_MAX);
@@ -841,7 +1115,8 @@ void buildAmberPlayer() {
     lbl_time = lv_label_create(panel_right);
     lv_obj_set_pos(lbl_time, SX(AP_R), SY(AP_TIME_Y));
     lv_label_set_text(lbl_time, "0:00");
-    lv_obj_set_style_text_color(lbl_time, AMB_TEXT3, 0);
+    lv_obj_set_style_text_color(lbl_time, g_glass ? GL_WHITE : AMB_TEXT3, 0);
+    if (g_glass) lv_obj_set_style_text_opa(lbl_time, LV_OPA_60, 0);
     lv_obj_set_style_text_font(lbl_time, &font_text_14, 0);
 
     lbl_time_remaining = lv_label_create(panel_right);
@@ -852,18 +1127,27 @@ void buildAmberPlayer() {
     lv_label_set_long_mode(lbl_time_remaining, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_align(lbl_time_remaining, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text(lbl_time_remaining, "-0:00");
-    lv_obj_set_style_text_color(lbl_time_remaining, AMB_TEXT3, 0);
+    lv_obj_set_style_text_color(lbl_time_remaining, g_glass ? GL_WHITE : AMB_TEXT3, 0);
+    if (g_glass) lv_obj_set_style_text_opa(lbl_time_remaining, LV_OPA_60, 0);
     lv_obj_set_style_text_font(lbl_time_remaining, &font_text_14, 0);
 
     // ── Transport ───────────────────────────────────────────────────────────
     // Widths 44/52/78/52/44 = 270 across 408, so the four gaps are 34.5 each.
     // Laid out from measured offsets rather than a flex row because every widget
     // here is a global that later code positions and restyles by hand.
-    const int b0 = AP_R;                    // shuffle 44
-    const int b1 = AP_R + 78;               // prev    52
-    const int b2 = AP_R + 165;              // play    78
-    const int b3 = AP_R + 278;              // next    52
-    const int b4 = AP_RIGHT - 44;           // repeat  44
+    // Glass centres a 100px frosted play disc on the column, prev/next 64 on
+    // either side and shuffle/repeat at the edges. Amber keeps its own spacing.
+    const int play_d = g_glass ? 80 : AP_CTRL_H;
+    const int play_x = g_glass ? (AP_R + AP_RW / 2 - play_d / 2) : AP_R + 165;
+    const int play_y = AP_CTRL_Y;
+    const int skip_d = g_glass ? 60 : 52;
+    const int b0 = AP_R;                                                    // shuffle 44
+    const int b1 = g_glass ? play_x - 30 - skip_d : AP_R + 78;              // prev
+    const int b3 = g_glass ? play_x + play_d + 30 : AP_R + 278;             // next
+    const int b4 = AP_RIGHT - 44;                                           // repeat 44
+    const int skip_y = g_glass ? play_y + (play_d - skip_d) / 2 : AP_CTRL_Y + 13;
+    const lv_color_t fg = g_glass ? GL_WHITE : AMB_TEXT;
+    gl_x_prev = b1; gl_x_play = play_x; gl_x_next = b3;
 
     btn_shuffle = roundBtn(panel_right, AMB_IC_SHUFFLE, &font_icon_32,
                            // Muted by default: updateUI() lights it when shuffle
@@ -871,51 +1155,102 @@ void buildAmberPlayer() {
                            // enabled before anything had asked the speaker.
                            b0, AP_CTRL_Y + 17, 44, ev_shuffle, false, AMB_TEXT3);
     btn_prev    = roundBtn(panel_right, AMB_IC_PREV, &font_icon_40,
-                           b1, AP_CTRL_Y + 13, 52, ev_prev, false, AMB_TEXT);
+                           b1, skip_y, skip_d, ev_prev, false, fg);
     btn_next    = roundBtn(panel_right, AMB_IC_NEXT, &font_icon_40,
-                           b3, AP_CTRL_Y + 13, 52, ev_next, false, AMB_TEXT);
+                           b3, skip_y, skip_d, ev_next, false, fg);
     btn_repeat  = roundBtn(panel_right, AMB_IC_REPEAT, &font_icon_32,
                            b4, AP_CTRL_Y + 17, 44, ev_repeat, false, AMB_TEXT3);
+    if (g_glass) {
+        // Shuffle and repeat are set-and-forget; the Sonos app has them.
+        park(btn_shuffle);
+        park(btn_repeat);
+        lv_obj_set_style_bg_color(btn_prev, GL_WHITE, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(btn_prev, LV_OPA_20, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(btn_next, GL_WHITE, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(btn_next, LV_OPA_20, LV_STATE_PRESSED);
+    }
 
     btn_play = lv_button_create(panel_right);
-    lv_obj_set_size(btn_play, SMIN(AP_CTRL_H), SMIN(AP_CTRL_H));
-    lv_obj_set_pos(btn_play, SX(b2), SY(AP_CTRL_Y));
+    lv_obj_set_size(btn_play, SMIN(play_d), SMIN(play_d));
+    lv_obj_set_pos(btn_play, SX(play_x), SY(play_y));
     lv_obj_set_style_bg_color(btn_play, AMB_ACCENT, 0);
     lv_obj_set_style_bg_color(btn_play, AMB_ACCENT_HI, LV_STATE_PRESSED);
     lv_obj_set_style_radius(btn_play, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn_play, 0, 0);
     lv_obj_set_style_border_width(btn_play, 0, 0);
+    if (g_glass) glassFrost(btn_play);
     lv_obj_add_event_cb(btn_play, ev_play, LV_EVENT_CLICKED, NULL);
     lv_obj_t* ico_play = lv_label_create(btn_play);
-    lv_label_set_text(ico_play, AMB_IC_PAUSE);
+    lv_label_set_text(ico_play, ui_playing ? AMB_IC_PAUSE : AMB_IC_PLAY);  // match ui_playing: updateUI only redraws on a change
     lv_obj_set_style_text_font(ico_play, &font_icon_40, 0);
-    lv_obj_set_style_text_color(ico_play, AMB_ON_ACCENT, 0);
+    lv_obj_set_style_text_color(ico_play, g_glass ? GL_WHITE : AMB_ON_ACCENT, 0);
     lv_obj_center(ico_play);
+    if (g_glass) {
+        // No 60px glyph font: scale the 40px one. updateUI() swaps the text
+        // and font on a play-state change, and leaves this transform alone.
+        lv_obj_set_style_transform_scale(ico_play, 320, 0);
+        lv_obj_set_style_transform_pivot_x(ico_play, LV_PCT(50), 0);
+        lv_obj_set_style_transform_pivot_y(ico_play, LV_PCT(50), 0);
+    }
 
     // ── Volume ──────────────────────────────────────────────────────────────
-    btn_mute = roundBtn(panel_right, AMB_IC_VOL, &font_icon_24,
-                        AP_R - 4, AP_VOL_Y - 10, 28, ev_mute, false, AMB_TEXT3);
+    if (g_glass) {
+        // - / slider / +. Taps step by 3; the bar is there for big moves. No
+        // mute button and no number: the bar says it. btn_mute is still made
+        // (the builder contract) and parked.
+        btn_mute = roundBtn(panel_right, AMB_IC_VOL, &font_icon_24, 0, 0, 28, ev_mute, false, GL_WHITE);
+        park(btn_mute);
+        const int vb = 44, vy = AP_VOL_Y - vb / 2;
+        lv_obj_t* vdn = lv_button_create(panel_right);
+        lv_obj_t* vup = lv_button_create(panel_right);
+        lv_obj_t* vb_btns[2] = { vdn, vup };
+        const char* vb_txt[2] = { LV_SYMBOL_MINUS, LV_SYMBOL_PLUS };
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t* b = vb_btns[i];
+            lv_obj_set_size(b, SMIN(vb), SMIN(vb));
+            lv_obj_set_pos(b, SX(i == 0 ? AP_R : AP_RIGHT - vb), SY(vy));
+            lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+            glassFrost(b);
+            lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);   // bare glyph; frost only when pressed
+            lv_obj_set_ext_click_area(b, 6);
+            lv_obj_t* l = lv_label_create(b);
+            lv_label_set_text(l, vb_txt[i]);
+            lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+            lv_obj_set_style_text_color(l, GL_WHITE, 0);
+            lv_obj_center(l);
+        }
+        lv_obj_add_event_cb(vdn, [](lv_event_t*) { sonos.volumeDown(3); }, LV_EVENT_CLICKED, NULL);
+        lv_obj_add_event_cb(vup, [](lv_event_t*) { sonos.volumeUp(3); },   LV_EVENT_CLICKED, NULL);
+        slider_vol = amberSlider(panel_right, AP_R + vb + 14, AP_VOL_Y - 3,
+                                 AP_RW - 2 * (vb + 14), GL_WHITE, ev_vol_slider);
+        lv_obj_set_height(slider_vol, SY(6));
+        lv_obj_set_ext_click_area(slider_vol, SMIN(16));
+        lv_obj_set_style_anim_duration(slider_vol, VOL_GLIDE_MS, 0);
+    } else {
+        btn_mute = roundBtn(panel_right, AMB_IC_VOL, &font_icon_24,
+                            AP_R - 4, AP_VOL_Y - 10, 28, ev_mute, false, AMB_TEXT3);
 
-    // Neutral fill, not gold: the canvas keeps one action colour, and volume is
-    // not the action on this screen.
-    // Narrowed to leave room for the readout the canvas puts at the end of the row.
-    slider_vol = amberSlider(panel_right, AP_R + 34, AP_VOL_Y, AP_RW - 34 - 40,
-                              AMB_TEXT_BRIGHT, ev_vol_slider);
-    // Only remote changes animate; a drag is gated on !dragging_vol.
-    lv_obj_set_style_anim_duration(slider_vol, VOL_GLIDE_MS, 0);
+        // Neutral fill, not gold: the canvas keeps one action colour, and volume is
+        // not the action on this screen.
+        // Narrowed to leave room for the readout the canvas puts at the end of the row.
+        slider_vol = amberSlider(panel_right, AP_R + 34, AP_VOL_Y, AP_RW - 34 - 40,
+                                  AMB_TEXT_BRIGHT, ev_vol_slider);
+        // Only remote changes animate; a drag is gated on !dragging_vol.
+        lv_obj_set_style_anim_duration(slider_vol, VOL_GLIDE_MS, 0);
 
-    // Volume readout. Kept in step from the slider itself rather than from
-    // updateUI(), which only writes slider_vol and has no label for this.
-    lv_obj_t* lbl_vol = ambLabel(panel_right, &font_text_14, AMB_TEXT3, "--");
-    lv_obj_set_width(lbl_vol, SX(32));
-    lv_obj_set_style_text_align(lbl_vol, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(lbl_vol, SX(AP_RIGHT - 32), SY(AP_VOL_Y - 6));
-    lv_obj_set_user_data(slider_vol, lbl_vol);
-    lv_obj_add_event_cb(slider_vol, [](lv_event_t* e) {
-        lv_obj_t* sl = (lv_obj_t*)lv_event_get_target(e);
-        lv_obj_t* l  = (lv_obj_t*)lv_obj_get_user_data(sl);
-        if (l) lv_label_set_text_fmt(l, "%d", (int)lv_slider_get_value(sl));
-    }, LV_EVENT_VALUE_CHANGED, NULL);
+        // Volume readout. Kept in step from the slider itself rather than from
+        // updateUI(), which only writes slider_vol and has no label for this.
+        lv_obj_t* lbl_vol = ambLabel(panel_right, &font_text_14, AMB_TEXT3, "--");
+        lv_obj_set_width(lbl_vol, SX(32));
+        lv_obj_set_style_text_align(lbl_vol, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(lbl_vol, SX(AP_RIGHT - 32), SY(AP_VOL_Y - 6));
+        lv_obj_set_user_data(slider_vol, lbl_vol);
+        lv_obj_add_event_cb(slider_vol, [](lv_event_t* e) {
+            lv_obj_t* sl = (lv_obj_t*)lv_event_get_target(e);
+            lv_obj_t* l  = (lv_obj_t*)lv_obj_get_user_data(sl);
+            if (l) lv_label_set_text_fmt(l, "%d", (int)lv_slider_get_value(sl));
+        }, LV_EVENT_VALUE_CHANGED, NULL);
+    }
 
     // ── Bottom row: battery and sleep timer (issues #165, #173) ─────────────
     // The band under the volume row - from the mute button's foot (AP_VOL_Y +
@@ -929,17 +1264,19 @@ void buildAmberPlayer() {
     // Each is aligned to its own edge rather than flexed apart, so the sleep
     // button does not jump left when there is no battery to show.
     {
-        const int band_y = AP_VOL_Y + 18;
-        const int band_h = 480 - band_y;
+        // Glass: the bottom belongs to the shelf, so the battery sits at the
+        // right end of the kicker line instead.
+        const int band_y = g_glass ? AP_HEAD_Y : AP_VOL_Y + 18;
+        const int band_h = g_glass ? AP_HEAD_H : 480 - band_y;
         lv_obj_t* row = lv_obj_create(panel_right);
         lv_obj_remove_style_all(row);
         lv_obj_set_pos(row, SX(AP_R), SY(band_y));
-        lv_obj_set_size(row, SX(AP_RW), SY(band_h));
+        lv_obj_set_size(row, SX(g_glass ? AP_PILL_W : AP_RW), SY(band_h));
         lv_obj_set_scrollable(row, false);
         lv_obj_set_clickable(row, false);
 
         lv_obj_t* bat = batteryBadgeCreate(row, BATTERY_BADGE_CURRENT);
-        lv_obj_align(bat, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_align(bat, g_glass ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, 0, 0);
 
         // No sleep-timer button: removed as unused. The timer itself still
         // works from the Sonos app, and ui_sleep_button.cpp is left in place.

@@ -25,6 +25,7 @@ static bool is_radio_mode = false;
 // is still radio the next tick re-applies the hiding, and if it is not, the
 // setter simply no-ops.
 void radioModeForget(void) { is_radio_mode = false; }
+bool radioModeActive(void) { return is_radio_mode; }
 
 // Both no-ops when nothing changes: this runs every UI tick, and re-setting a
 // scrolling label's text restarts its scroll from the beginning.
@@ -207,8 +208,10 @@ void setRadioMode(bool enable) {
         Serial.println("[RADIO UI] Switching to radio mode");
 
         // Hide controls not applicable to radio
-        if (btn_next) lv_obj_set_hidden(btn_next, true);
-        if (btn_prev) lv_obj_set_hidden(btn_prev, true);
+        // Glass keeps them: on radio they step through the favourite stations.
+        const bool skip = themeRadioSkipsFavorites();
+        if (btn_next) lv_obj_set_hidden(btn_next, !skip);
+        if (btn_prev) lv_obj_set_hidden(btn_prev, !skip);
         if (btn_queue) lv_obj_set_hidden(btn_queue, true);
         if (btn_shuffle) lv_obj_set_hidden(btn_shuffle, true);
         if (btn_repeat) lv_obj_set_hidden(btn_repeat, true);

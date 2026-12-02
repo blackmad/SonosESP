@@ -573,9 +573,19 @@ static DecodeResult decodeToRGB565(uint8_t* buf, size_t len, bool isJPEG, bool i
         jpeg_output_width   = 0;
         jpeg_output_height  = 0;
 
-        png.decode(NULL, 0);
+        const int rc = png.decode(NULL, 0);
+        const int perr = png.getLastError();
         png.close();
         jpeg_decode_buffer = nullptr;
+
+        // A decode that stopped early leaves a strip; cropping and upscaling it
+        // drew coloured stripes across the cover. Better no art than that.
+        if (jpeg_output_height < h * 9 / 10) {
+            Serial.printf("[ART] PNG decode incomplete: %d of %d rows (rc=%d err=%d)\n",
+                          jpeg_output_height, h, rc, perr);
+            heap_caps_free(decoded_buffer);
+            return kDecodeFail;
+        }
 
         // Compact step: if callback only wrote a sub-region, crop to actual output
         int out_w = (jpeg_output_width  > 0) ? jpeg_output_width  : w;

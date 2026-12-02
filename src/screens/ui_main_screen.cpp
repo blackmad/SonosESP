@@ -285,7 +285,7 @@ void buildClassicPlayer() {
     lv_obj_set_style_transition(btn_party, &trans_btn, LV_STATE_PRESSED);
     lv_obj_set_style_transition(btn_party, &trans_btn, 0);
     // Party mode: group every speaker with this room. Queued to the network task.
-    lv_obj_add_event_cb(btn_party, [](lv_event_t* e) { (void)e; sonos.partyMode(); },
+    lv_obj_add_event_cb(btn_party, [](lv_event_t* e) { (void)e; startPartyMode(); },
                         LV_EVENT_CLICKED, NULL);
     lv_obj_t* ico_party = lv_label_create(btn_party);
     lv_label_set_text(ico_party, MDI_SPEAKER_MULTIPLE);
@@ -365,7 +365,7 @@ void buildClassicPlayer() {
 
     lv_obj_add_event_cb(btn_play, ev_play, LV_EVENT_CLICKED, NULL);
     lv_obj_t* ico_play = lv_label_create(btn_play);
-    lv_label_set_text(ico_play, MDI_PAUSE);
+    lv_label_set_text(ico_play, ui_playing ? MDI_PAUSE : MDI_PLAY);  // match ui_playing: updateUI only redraws on a change
     lv_obj_set_style_text_font(ico_play, &lv_font_mdi_40, 0);
     lv_obj_set_style_text_color(ico_play, COL_BG, 0);
     lv_obj_center(ico_play);

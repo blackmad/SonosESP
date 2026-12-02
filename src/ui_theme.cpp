@@ -29,13 +29,19 @@ const ThemeDef THEMES[] = {
     { "Amber",
       "Flat panel, artwork column, controls always visible",
       THEME_BG_FLAT,          344,      0,                 0,                 buildAmberPlayer },
+
+    // Amber's layout drawn the iOS way. The art sits inside a rounded frame
+    // the builder makes, so its position here is relative to that frame.
+    { "Glass",
+      "Blurred artwork, frosted controls, plain white type",
+      THEME_BG_BLUR_ART,      252,      0,                 0,                 buildGlassPlayer },
 };
 const uint8_t THEME_COUNT = (uint8_t)(sizeof(THEMES) / sizeof(THEMES[0]));
 
 uint8_t active_theme = 0;
 
 // Bump when the meaning of a persisted index changes.
-#define THEME_SCHEMA 1
+#define THEME_SCHEMA 2
 
 // v0 numbering was Classic=0, Ambient=1, Immersive=2, Amber=3. Ambient has been
 // removed — Amber covers the same ground (a flat, non-blurred panel with the
@@ -46,7 +52,17 @@ uint8_t active_theme = 0;
 // Runs once; the marker key stops it re-running and clobbering a later
 // deliberate choice.
 void themeMigrate(void) {
-    if (wifiPrefs.getInt(NVS_KEY_THEME_VER, 0) >= THEME_SCHEMA) return;
+    const int ver = wifiPrefs.getInt(NVS_KEY_THEME_VER, 0);
+    if (ver >= THEME_SCHEMA) return;
+
+    // v1 -> v2: Glass arrived and became the default. Move existing panels to
+    // it once; choosing another theme afterwards sticks (the marker below).
+    if (ver == 1) {
+        wifiPrefs.putInt(NVS_KEY_THEME, DEFAULT_THEME);
+        wifiPrefs.putInt(NVS_KEY_THEME_VER, THEME_SCHEMA);
+        Serial.println("[THEME] Migrated to Glass (v2)");
+        return;
+    }
 
     int old_idx = wifiPrefs.getInt(NVS_KEY_THEME, -1);
     if (old_idx >= 0) {
@@ -73,7 +89,7 @@ const ThemeDef* themeCurrent(void) {
 // see themeMigrate) without silently pointing these at the wrong geometry.
 void themeRestoreTrackLabels(void) {
     ThemeBuildFn b = themeCurrent()->build;
-    if      (b == buildAmberPlayer)     amberRestoreTrackLabels();
+    if      (b == buildAmberPlayer || b == buildGlassPlayer) amberRestoreTrackLabels();
     else if (b == buildImmersivePlayer) immersiveRestoreTrackLabels();
     else                                classicRestoreTrackLabels();
 }
@@ -84,16 +100,28 @@ void themeApplyRadioArtist(bool radio) {
     if (themeCurrent()->build == buildClassicPlayer) classicApplyRadioArtist(radio);
 }
 
+static bool themeIsGlass(void) { return themeCurrent()->build == buildGlassPlayer; }
+
 bool themeUsesArtAccent(void) {
-    return themeCurrent()->bg != THEME_BG_FLAT;
+    // Glass is white on the art; recolouring its bar from the sleeve would
+    // undo that.
+    return themeCurrent()->bg != THEME_BG_FLAT && !themeIsGlass();
 }
 
 lv_color_t themeAccentColor(void) {
+    if (themeIsGlass()) return lv_color_hex(0xFFFFFF);
     return themeCurrent()->bg == THEME_BG_FLAT ? AMB_ACCENT : COL_ACCENT;
 }
 
 lv_color_t themeMutedColor(void) {
+    if (themeIsGlass()) return lv_color_hex(0x8C8C8C);
     return themeCurrent()->bg == THEME_BG_FLAT ? AMB_TEXT3 : COL_TEXT2;
+}
+
+bool themeRadioSkipsFavorites(void) { return themeIsGlass(); }
+
+void themeOnPlayState(bool playing) {
+    if (themeIsGlass()) glassOnPlayState(playing);
 }
 
 bool themeUsesBlurBg(void) {
