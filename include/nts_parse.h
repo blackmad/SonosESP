@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 
 namespace nts {
@@ -31,6 +32,16 @@ inline const char* findNoCase(const char* hay, const char* needle) {
 // the path tail are looked at.
 inline int channelFromUri(const char* uri) {
     if (!uri) return 0;
+    // NTS's own Sonos service ("NTS - Live on 1"): x-sonosapi-stream:nts1?sid=230...
+    static const char* const kSvc[] = {"x-sonosapi-stream:nts", "x-sonosapi-radio:nts", "x-sonosapi-hls:nts"};
+    for (const char* pre : kSvc) {
+        const size_t n = strlen(pre);
+        if (strncasecmp(uri, pre, n) == 0) {
+            const char c = uri[n];
+            if ((c == '1' || c == '2') && !isdigit((unsigned char)uri[n + 1])) return c - '0';
+            return 0;
+        }
+    }
     const char* host = findNoCase(uri, "ntslive");
     if (!host) return 0;
     const char* s = findNoCase(host, "stream2");
@@ -60,6 +71,32 @@ inline int channelFromName(const char* name) {
         }
     }
     return 0;
+}
+
+// The live tracklist's stream_id for a stream URI: "nts1", "nts2", or a
+// mixtape's alias ("poolside"). Mixtapes play from
+// stream-mixtape-geo.ntslive.net/mixtape<N>; N -> alias from
+// https://www.nts.live/api/v2/mixtapes. nullptr when not NTS or unknown.
+inline const char* streamIdFromUri(const char* uri) {
+    const int c = channelFromUri(uri);
+    if (c == 1) return "nts1";
+    if (c == 2) return "nts2";
+    const char* h = uri ? findNoCase(uri, "ntslive") : nullptr;
+    const char* m = h ? findNoCase(h, "mixtape") : nullptr;
+    if (!m) return nullptr;
+    m += 7;
+    int n = 0;
+    bool digits = false;
+    while (isdigit((unsigned char)*m)) { n = n * 10 + (*m - '0'); ++m; digits = true; }
+    if (!digits) n = 1;   // plain ".../mixtape" is Slow Focus
+    static const struct { int n; const char* alias; } kMix[] = {
+        {1, "slow-focus"}, {2, "100-percent-hip-hop"}, {3, "expansions"}, {4, "poolside"},
+        {5, "4-to-the-floor"}, {6, "memory-lane"}, {21, "island-time"}, {22, "rap-house"},
+        {23, "field-recordings"}, {24, "sweat"}, {26, "the-tube"}, {27, "feelings"},
+        {31, "labyrinth"}, {34, "the-pit"}, {35, "sheet-music"}, {36, "otaku"},
+    };
+    for (const auto& e : kMix) if (e.n == n) return e.alias;
+    return nullptr;
 }
 
 // Either source; the URI is the stronger signal so it wins.

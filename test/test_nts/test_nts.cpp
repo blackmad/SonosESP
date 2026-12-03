@@ -20,6 +20,11 @@ static void test_uri_channels() {
     TEST_ASSERT_EQUAL(0, channelFromUri("x-sonosapi-stream:s123456?sid=254&flags=8224&sn=0"));
     TEST_ASSERT_EQUAL(0, channelFromUri("x-rincon-mp3radio://stream-relay-geo.ntslive.net/"));
     TEST_ASSERT_EQUAL(0, channelFromUri(nullptr));
+    // NTS's own Sonos service.
+    TEST_ASSERT_EQUAL(1, channelFromUri("x-sonosapi-stream:nts1?sid=230&flags=8292&sn=2"));
+    TEST_ASSERT_EQUAL(2, channelFromUri("x-sonosapi-stream:nts2?sid=230&flags=8292&sn=2"));
+    TEST_ASSERT_EQUAL(0, channelFromUri("x-sonosapi-stream:nts12?sid=230"));
+    TEST_ASSERT_EQUAL_STRING("nts2", streamIdFromUri("x-sonosapi-stream:nts2?sid=230&flags=8292&sn=2"));
 }
 
 static void test_name_channels() {
