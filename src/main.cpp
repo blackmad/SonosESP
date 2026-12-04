@@ -397,6 +397,23 @@ void setup() {
     // Brightness will be set after display_init() is called
     Serial.println("[DISPLAY] ESP32-P4 uses ST7701 backlight control (no PWM needed)");
 
+    // Say WHY the link drops: the reason code (WIFI_REASON_*: 2 auth expired,
+    // 15 4-way handshake timeout, 201 no AP found, 202 auth fail, 8 AP left...)
+    // and which access point it joined. Without this, "Connection failed" at
+    // boot was all a log could tell.
+    WiFi.onEvent([](arduino_event_id_t ev, arduino_event_info_t info) {
+        if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+            Serial.printf("[WIFI] Disconnected, reason %d (rssi %d)\n",
+                          info.wifi_sta_disconnected.reason, info.wifi_sta_disconnected.rssi);
+        } else if (ev == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+            const uint8_t* b = info.wifi_sta_connected.bssid;
+            Serial.printf("[WIFI] Associated: ch %d, AP %02x:%02x:%02x:%02x:%02x:%02x, rssi %d\n",
+                          info.wifi_sta_connected.channel, b[0], b[1], b[2], b[3], b[4], b[5],
+                          WiFi.RSSI());
+        } else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+            Serial.printf("[WIFI] Got IP %s\n", WiFi.localIP().toString().c_str());
+        }
+    });
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // keep C6 radio always active — no modem sleep on mains-powered device
 
@@ -749,10 +766,26 @@ void checkWiFiReconnect() {
     if (millis() - lastWifiCheck < WIFI_CHECK_INTERVAL_MS) return;
     lastWifiCheck = millis();
 
+    // Down: leave the driver's own auto-reconnect to work, and only start over
+    // (a fresh scan for the strongest node, then join) if it has had 30s.
+    // Calling reconnect() every 10s used to abort the attempt in flight, and on
+    // a weak link (-90 dBm) association takes longer than that, so it could
+    // never finish.
+    static unsigned long down_since = 0, last_kick = 0;
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[WIFI] Connection lost, attempting reconnect...");
-        WiFi.reconnect();
+        const unsigned long now = millis();
+        if (!down_since) down_since = now;
+        if (now - down_since >= 30000 && now - last_kick >= 30000) {
+            last_kick = now;
+            Serial.printf("[WIFI] Down %lus - rescanning and rejoining\n", (now - down_since) / 1000);
+            WiFi.disconnect(false, false);
+            WiFi.begin();
+        }
         return;
+    }
+    if (down_since) {
+        Serial.printf("[WIFI] Back after %lus, rssi %d\n", (millis() - down_since) / 1000, WiFi.RSSI());
+        down_since = 0;
     }
 
     // Issue #85: a flaky radio can associate AFTER the WiFi-setup dialog's connect loop

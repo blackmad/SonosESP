@@ -22,6 +22,16 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <esp_random.h>
+
+// The account's Firebase refresh token, written by scripts/fav_bundle_prebuild.py
+// from .nts_auth.json (scripts/nts_login.py). Gitignored; empty in CI builds.
+#if __has_include("generated/nts_auth.h")
+#include "generated/nts_auth.h"
+#endif
+#ifndef NTS_REFRESH_TOKEN
+#define NTS_REFRESH_TOKEN ""
+#endif
 
 static portMUX_TYPE   s_lock = portMUX_INITIALIZER_UNLOCKED;
 static NtsNowPlaying  s_now  = {};          // guarded by s_lock
@@ -175,6 +185,8 @@ static bool fetchNow(int channel) {
                         // A link cut short to fit would encode a QR code that opens
                         // a 404, so one that does not fit is left empty, which
                         // hides that QR code.
+                        strlcpy(got.showAlias, show_alias, sizeof(got.showAlias));
+                        strlcpy(got.episodeAlias, ep_alias, sizeof(got.episodeAlias));
                         if (*show_alias) {
                             int w = snprintf(got.showUrl, sizeof(got.showUrl),
                                              "https://www.nts.live/shows/%s", show_alias);
@@ -251,8 +263,333 @@ static bool fetchNow(int channel) {
     return true;
 }
 
+// ── Live tracklist ──────────────────────────────────────────────────────────
+// What NTS's own site shows under "Live tracklist": live_tracks in the
+// nts-ios-app Firestore, newest per stream_id. Reading it needs a signed-in
+// account, so an hour-long ID token is traded for the embedded refresh token.
+static NtsTrack    s_track = {};             // guarded by s_lock
+static const char* s_track_sid = nullptr;    // polling task only
+static uint32_t    s_track_next_ms = 0;
+static char        s_id_token[1600];         // static: ~1KB JWT, off the 6KB stack
+static char        s_uid[64];                // the account's Firebase uid (device_id)
+static uint32_t    s_id_token_until_ms = 0;
+
+bool ntsTrackSnapshot(NtsTrack* out) {
+    if (!out) return false;
+    portENTER_CRITICAL(&s_lock);
+    *out = s_track;
+    portEXIT_CRITICAL(&s_lock);
+    return out->title[0] != '\0';
+}
+
+static void publishTrack(const NtsTrack& t) {
+    portENTER_CRITICAL(&s_lock);
+    s_track = t;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+// Same posture as fetchNow(): defer rather than wait when the link is busy.
+static bool netEnter(void) {
+    const unsigned long now = millis();
+    if (art_download_in_progress ||
+        (last_https_end_ms        && now - last_https_end_ms        < SDIO_HTTPS_COOLDOWN_MS) ||
+        (last_art_download_end_ms && now - last_art_download_end_ms < SDIO_HTTPS_COOLDOWN_MS))
+        return false;
+    if (heap_caps_get_free_size(MALLOC_CAP_DMA) < LYRICS_MIN_FREE_DMA) return false;
+    if (!sdioPreWait("NTS", SDIO_WAIT_HTTPS_COOLDOWN)) return false;
+    return network_mutex && xSemaphoreTake(network_mutex, pdMS_TO_TICKS(500)) == pdTRUE;
+}
+
+static void netLeave(void) {
+    vTaskDelay(pdMS_TO_TICKS(SDIO_HTTPS_TCP_CLOSE_MS));
+    last_network_end_ms = millis();
+    last_https_end_ms   = millis();
+    xSemaphoreGive(network_mutex);
+}
+
+// POST and parse the reply into doc. Caller holds the network.
+static int postJson(const char* url, const char* ctype, const String& body, const char* bearer,
+                    JsonDocument& filter, JsonDocument& doc) {
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.useHTTP10(true);
+    http.setTimeout(8000);
+    http.setConnectTimeout(8000);
+    int code = -1;
+    if (http.begin(client, url)) {
+        http.addHeader("Content-Type", ctype);
+        if (bearer) http.addHeader("Authorization", String("Bearer ") + bearer);
+        code = http.POST(body);
+        if (code == HTTP_CODE_OK) {
+            DeserializationError err = deserializeJson(doc, http.getStream(),
+                                                       DeserializationOption::Filter(filter));
+            if (err) { Serial.printf("[NTS] track JSON error: %s\n", err.c_str()); code = -2; }
+        }
+        http.end();
+    }
+    client.stop();
+    return code;
+}
+
+static bool refreshIdToken(void) {
+    JsonDocument filter, doc;
+    filter["id_token"] = true;
+    filter["expires_in"] = true;
+    filter["user_id"] = true;
+    const int code = postJson("https://securetoken.googleapis.com/v1/token?key=" NTS_FIREBASE_KEY,
+                              "application/x-www-form-urlencoded",
+                              String("grant_type=refresh_token&refresh_token=") + NTS_REFRESH_TOKEN,
+                              nullptr, filter, doc);
+    const char* t = doc["id_token"] | "";
+    if (code != HTTP_CODE_OK || !*t || strlen(t) >= sizeof(s_id_token)) {
+        Serial.printf("[NTS] token refresh failed (HTTP %d)\n", code);
+        return false;
+    }
+    strlcpy(s_id_token, t, sizeof(s_id_token));
+    strlcpy(s_uid, doc["user_id"] | "", sizeof(s_uid));
+    const long secs = atol(doc["expires_in"] | "3600");
+    s_id_token_until_ms = millis() + (uint32_t)((secs > 300 ? secs - 300 : secs) * 1000);
+    return true;
+}
+
+// Caller holds the network. A valid ID token afterwards, or false.
+static bool ensureToken(void) {
+    if (s_id_token[0] && s_uid[0] && (int32_t)(s_id_token_until_ms - millis()) > 0) return true;
+    if (!refreshIdToken()) return false;
+    vTaskDelay(pdMS_TO_TICKS(SDIO_HTTPS_TCP_CLOSE_MS));
+    return true;
+}
+
+static bool fetchTrack(const char* sid) {
+    if (!netEnter()) { s_track_next_ms = millis() + NTS_BUSY_RETRY_MS; return false; }
+
+    bool have_token = ensureToken();
+
+    NtsTrack got = {};
+    strlcpy(got.stream, sid, sizeof(got.stream));
+    int code = -1;
+    if (have_token) {
+        static char body[400];   // polling task only; keep it off the stack
+        snprintf(body, sizeof(body),
+                 "{\"structuredQuery\":{\"from\":[{\"collectionId\":\"live_tracks\"}],"
+                 "\"where\":{\"fieldFilter\":{\"field\":{\"fieldPath\":\"stream_id\"},"
+                 "\"op\":\"EQUAL\",\"value\":{\"stringValue\":\"%s\"}}},"
+                 "\"orderBy\":[{\"field\":{\"fieldPath\":\"start_time\"},\"direction\":\"DESCENDING\"}],"
+                 "\"limit\":1}}", sid);
+        JsonDocument filter, doc;
+        JsonObject f = filter[0]["document"]["fields"].to<JsonObject>();
+        f["song_title"]["stringValue"] = true;
+        f["start_time"]["timestampValue"] = true;
+        f["artist_names"]["arrayValue"]["values"][0]["stringValue"] = true;
+        code = postJson(NTS_FIRESTORE_QUERY, "application/json", body, s_id_token, filter, doc);
+        if (code == 401 || code == 403) s_id_token[0] = '\0';   // stale: refresh next time
+        if (code == HTTP_CODE_OK) {
+            JsonObject fl = doc[0]["document"]["fields"];
+            nts::foldForPanel(fl["song_title"]["stringValue"] | "", got.title, sizeof(got.title));
+            char raw[sizeof(got.artists)] = "";
+            for (JsonObject v : fl["artist_names"]["arrayValue"]["values"].as<JsonArray>()) {
+                const char* a = v["stringValue"] | "";
+                if (!*a) continue;
+                if (raw[0] && strlcat(raw, ", ", sizeof(raw)) >= sizeof(raw)) break;
+                if (strlcat(raw, a, sizeof(raw)) >= sizeof(raw)) break;
+            }
+            nts::foldForPanel(raw, got.artists, sizeof(got.artists));
+            nts::parseIsoUtc(fl["start_time"]["timestampValue"] | "", &got.start);
+        }
+    }
+    netLeave();
+
+    if (sid != s_track_sid) return true;        // station changed meanwhile
+    // A blank newest entry is NTS marking talk / an unidentified record; an
+    // old one means the tracklist stopped. Either way, nothing to show.
+    const time_t now = time(nullptr);
+    if (got.start && now > 1700000000 && (int64_t)now - got.start > NTS_TRACK_MAX_AGE_S)
+        got.title[0] = '\0';
+    if (code == HTTP_CODE_OK || code == -1) {
+        static char last[220] = "";
+        char line[220];
+        snprintf(line, sizeof(line), "%s|%s|%s", sid, got.artists, got.title);
+        if (strcmp(line, last) != 0) {
+            strlcpy(last, line, sizeof(last));
+            Serial.printf("[NTS] track %s: %s - %s\n", sid,
+                          got.artists[0] ? got.artists : "?", got.title[0] ? got.title : "(none)");
+        }
+        if (code == HTTP_CODE_OK) publishTrack(got);
+    } else {
+        Serial.printf("[NTS] tracklist HTTP %d\n", code);
+    }
+    s_track_next_ms = millis() + NTS_TRACK_POLL_MS;
+    return true;
+}
+
+// ── Follow / bookmark ───────────────────────────────────────────────────────
+static NtsSaved       s_saved = {};          // guarded by s_lock
+static char           s_follow_id[32];       // polling task: the documents behind the flags
+static char           s_bookmark_id[32];
+static volatile bool  s_want_follow = false;     // set by the UI, taken by the poller
+static volatile bool  s_want_bookmark = false;
+static bool           s_saved_due = false;
+
+bool ntsSavedSnapshot(NtsSaved* out) {
+    if (!out) return false;
+    portENTER_CRITICAL(&s_lock);
+    *out = s_saved;
+    const bool cur = s_saved.show[0] && strcmp(s_saved.show, s_now.showAlias) == 0;
+    portEXIT_CRITICAL(&s_lock);
+    return cur;
+}
+
+static void setBusy(bool b) {
+    portENTER_CRITICAL(&s_lock);
+    s_saved.busy = b;
+    portEXIT_CRITICAL(&s_lock);
+}
+void ntsRequestFollowToggle(void)   { s_want_follow = true;   setBusy(true); }
+void ntsRequestBookmarkToggle(void) { s_want_bookmark = true; setBusy(true); }
+
+#define NTS_DOCS "https://firestore.googleapis.com/v1/projects/nts-ios-app/databases/(default)/documents"
+
+// Which of this show's favourites exist: the follow (episode_alias "") and a
+// bookmark of the episode on air. Caller holds the network and a token.
+static bool querySaved(const char* show, const char* ep, NtsSaved* out) {
+    static char body[600];   // polling task only
+    snprintf(body, sizeof(body),
+             "{\"structuredQuery\":{\"from\":[{\"collectionId\":\"favourites\"}],"
+             "\"where\":{\"compositeFilter\":{\"op\":\"AND\",\"filters\":["
+             "{\"fieldFilter\":{\"field\":{\"fieldPath\":\"device_id\"},\"op\":\"EQUAL\",\"value\":{\"stringValue\":\"%s\"}}},"
+             "{\"fieldFilter\":{\"field\":{\"fieldPath\":\"show_alias\"},\"op\":\"EQUAL\",\"value\":{\"stringValue\":\"%s\"}}}]}},"
+             "\"limit\":50}}", s_uid, show);
+    JsonDocument filter, doc;
+    filter[0]["document"]["name"] = true;
+    filter[0]["document"]["fields"]["episode_alias"]["stringValue"] = true;
+    const int code = postJson(NTS_FIRESTORE_QUERY, "application/json", body, s_id_token, filter, doc);
+    if (code != HTTP_CODE_OK) { Serial.printf("[NTS] saved query HTTP %d\n", code); return false; }
+    *out = NtsSaved{};
+    strlcpy(out->show, show, sizeof(out->show));
+    strlcpy(out->episode, ep, sizeof(out->episode));
+    s_follow_id[0] = s_bookmark_id[0] = '\0';
+    for (JsonObject row : doc.as<JsonArray>()) {
+        const char* name = row["document"]["name"] | "";
+        if (!*name) continue;
+        const char* id = strrchr(name, '/');
+        id = id ? id + 1 : name;
+        const char* e = row["document"]["fields"]["episode_alias"]["stringValue"] | "";
+        if (!*e)                      { out->followed = true;   strlcpy(s_follow_id, id, sizeof(s_follow_id)); }
+        else if (*ep && !strcmp(e, ep)) { out->bookmarked = true; strlcpy(s_bookmark_id, id, sizeof(s_bookmark_id)); }
+    }
+    return true;
+}
+
+// Create the favourite nts.live would (same fields), or delete it.
+static bool writeSaved(bool create, const char* id, const char* show, const char* ep) {
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(8000);
+    http.setConnectTimeout(8000);
+    int code = -1;
+    if (create) {
+        char doc_id[21];
+        static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        for (int i = 0; i < 20; i++) doc_id[i] = abc[esp_random() % 62];
+        doc_id[20] = '\0';
+        String url = String("https://www.nts.live/shows/") + show;
+        if (*ep) url += String("/episodes/") + ep;
+        String body = String("{\"writes\":[{\"update\":{\"name\":\"projects/nts-ios-app/databases/(default)/documents/favourites/")
+            + doc_id + "\",\"fields\":{"
+            "\"device_id\":{\"stringValue\":\"" + s_uid + "\"},"
+            "\"client\":{\"stringValue\":\"NTSWebApp\"},"
+            "\"version\":{\"stringValue\":\"2.0.0\"},"
+            "\"url\":{\"stringValue\":\"" + url + "\"},"
+            "\"show_alias\":{\"stringValue\":\"" + show + "\"},"
+            "\"episode_alias\":{\"stringValue\":\"" + ep + "\"}}},"
+            "\"updateTransforms\":[{\"fieldPath\":\"created_at\",\"setToServerValue\":\"REQUEST_TIME\"}],"
+            "\"currentDocument\":{\"exists\":false}}]}";
+        if (http.begin(client, NTS_DOCS ":commit")) {
+            http.addHeader("Content-Type", "application/json");
+            http.addHeader("Authorization", String("Bearer ") + s_id_token);
+            code = http.POST(body);
+            http.end();
+        }
+    } else if (id && *id) {
+        if (http.begin(client, String(NTS_DOCS "/favourites/") + id)) {
+            http.addHeader("Authorization", String("Bearer ") + s_id_token);
+            code = http.sendRequest("DELETE");
+            http.end();
+        }
+    }
+    client.stop();
+    Serial.printf("[NTS] %s %s%s%s -> HTTP %d\n", create ? "save" : "remove", show,
+                  *ep ? " / " : "", ep, code);
+    return code == HTTP_CODE_OK;
+}
+
+// Polling task: follow/bookmark state and changes. Returns true if it used the network.
+static bool savedStep(void) {
+    if (!NTS_REFRESH_TOKEN[0]) return false;
+    char show[64], ep[128];
+    portENTER_CRITICAL(&s_lock);
+    strlcpy(show, s_now.showAlias, sizeof(show));
+    strlcpy(ep, s_now.episodeAlias, sizeof(ep));
+    const bool known = s_saved.show[0] && !strcmp(s_saved.show, show) && !strcmp(s_saved.episode, ep);
+    portEXIT_CRITICAL(&s_lock);
+    if (!show[0]) { s_want_follow = s_want_bookmark = false; return false; }
+    const bool want = s_want_follow || s_want_bookmark;
+    if (known && !want && !s_saved_due) return false;
+    if (WiFi.status() != WL_CONNECTED || !netEnter()) return false;
+
+    bool ok = ensureToken();
+    NtsSaved st = {};
+    if (ok) ok = querySaved(show, ep, &st);   // fresh state before changing it
+    if (ok && want) {
+        vTaskDelay(pdMS_TO_TICKS(SDIO_HTTPS_TCP_CLOSE_MS));
+        if (s_want_follow) {
+            s_want_follow = false;
+            if (writeSaved(!st.followed, s_follow_id, show, "")) st.followed = !st.followed;
+        }
+        if (s_want_bookmark && ep[0]) {
+            s_want_bookmark = false;
+            vTaskDelay(pdMS_TO_TICKS(SDIO_HTTPS_TCP_CLOSE_MS));
+            if (writeSaved(!st.bookmarked, s_bookmark_id, show, ep)) st.bookmarked = !st.bookmarked;
+        }
+        s_want_bookmark = false;
+        // Re-read next cycle for the new documents' ids.
+        s_saved_due = true;
+    } else if (ok) {
+        s_saved_due = false;
+    }
+    netLeave();
+    if (ok) {
+        st.busy = s_want_follow || s_want_bookmark;
+        portENTER_CRITICAL(&s_lock);
+        s_saved = st;
+        portEXIT_CRITICAL(&s_lock);
+    } else {
+        setBusy(false);
+        s_want_follow = s_want_bookmark = false;
+    }
+    return true;
+}
+
+// Polling task: the tracklist half. Returns true if the network was used.
+static bool trackStep(bool isRadio, const String& uri) {
+    const char* sid = (isRadio && NTS_REFRESH_TOKEN[0]) ? nts::streamIdFromUri(uri.c_str()) : nullptr;
+    if (sid != s_track_sid) {
+        s_track_sid = sid;
+        NtsTrack none = {};
+        publishTrack(none);
+        s_track_next_ms = millis();
+    }
+    if (!sid || (int32_t)(millis() - s_track_next_ms) < 0) return false;
+    if (WiFi.status() != WL_CONNECTED) { s_track_next_ms = millis() + NTS_BUSY_RETRY_MS; return false; }
+    return fetchTrack(sid);
+}
+
 bool ntsPollStep(bool isRadio, const String& uri, const String& stationName,
                  const String& trackTitle) {
+    if (trackStep(isRadio, uri)) return true;   // one network use per cycle
+    if (savedStep()) return true;
     const int ch = isRadio ? nts::detectChannel(uri.c_str(), stationName.c_str(),
                                                 trackTitle.c_str())
                            : 0;

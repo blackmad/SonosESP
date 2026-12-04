@@ -724,7 +724,7 @@ bool amberShowQueue(void) {
 // Only then: UPDATE_GROUPS also follows volume changes, and rebuilding the
 // list mid-gesture would delete the control under the user's finger.
 void amberRefreshRooms(void) {
-    if (!ov_rooms || lv_obj_has_flag(ov_rooms, LV_OBJ_FLAG_HIDDEN)) return;
+    if (!ov_rooms || lv_obj_is_hidden(ov_rooms)) return;
     if (sonos.getDeviceCount() == ov_rooms_filled_count) return;
     ovFillRooms();
 }
@@ -880,8 +880,8 @@ void showBriefToast(const char* msg) {
         lv_obj_set_style_radius(toast_box, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_pad_hor(toast_box, SX(22), 0);
         lv_obj_set_style_pad_ver(toast_box, SY(12), 0);
-        lv_obj_remove_flag(toast_box, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(toast_box, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_clickable(toast_box, false);
+        lv_obj_set_scrollable(toast_box, false);
         lv_obj_align(toast_box, LV_ALIGN_TOP_MID, 0, SY(16));
         toast_label = lv_label_create(toast_box);
         lv_obj_set_style_text_font(toast_label, &font_text_16, 0);

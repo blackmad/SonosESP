@@ -280,7 +280,7 @@
 // sendSOAP chain can push 600-800 more bytes → overflow on deeper paths (queue, media info).
 // Net=1504 bytes free / 3500 total — also tight. Both doubled for safety.
 #define SONOS_NET_TASK_STACK    6000    // Network task stack size (was 3500; actual free was ~1.5KB)
-#define SONOS_POLL_TASK_STACK   6000    // Polling task stack size (was 3000; actual free was ~684 bytes!)
+#define SONOS_POLL_TASK_STACK   8192    // Polling task stack size (was 3000; actual free was ~684 bytes!)
 #define SONOS_NET_TASK_PRIORITY 2       // Network task priority
 #define SONOS_POLL_TASK_PRIORITY 3      // Polling task priority
 #define LYRICS_TASK_STACK       8192    // Lyrics task stack size (4096 overflowed on HTTPS fetch — WiFiClientSecure + URL[512] needs ~6KB)
@@ -328,6 +328,10 @@
 #define NTS_SHOW_END_SLACK_S    20                      // the API flips a little after the hour
 #define NTS_RETRY_MS            (60UL * 1000UL)         // after a failed fetch
 #define NTS_BUSY_RETRY_MS       5000UL                  // network busy / cooling down
+#define NTS_TRACK_POLL_MS       (40UL * 1000UL)         // live tracklist re-check
+#define NTS_TRACK_MAX_AGE_S     (20 * 60)               // older than this: nothing identified now
+#define NTS_FIREBASE_KEY        "AIzaSyA4Qp5AvHC8Rev72-10-_DY614w_bxUCJU"   // NTS web app's public key
+#define NTS_FIRESTORE_QUERY     "https://firestore.googleapis.com/v1/projects/nts-ios-app/databases/(default)/documents:runQuery"
 
 // Progress bar and lyric timing (include/position_estimate.h).
 //

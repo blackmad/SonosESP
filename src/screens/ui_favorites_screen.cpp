@@ -364,7 +364,7 @@ static void attachArt(FavItem& it, ArtEntry* e) {
     lv_obj_t* img = lv_image_create(it.box);
     lv_image_set_src(img, &e->dsc);
     lv_obj_center(img);
-    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(img, false);
     if (it.icon) lv_obj_set_hidden(it.icon, true);
     it.attached = true;
 }
@@ -512,8 +512,8 @@ static void buildGrid(void) {
         lv_obj_t* tile = lv_obj_create(grid);
         lv_obj_remove_style_all(tile);
         lv_obj_set_size(tile, FAV_TILE, FAV_TILE + SY(30));
-        lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_clickable(tile, true);
+        lv_obj_set_scrollable(tile, false);
         lv_obj_set_style_opa(tile, LV_OPA_60, LV_STATE_PRESSED);
         lv_obj_add_event_cb(tile, tileClicked, LV_EVENT_CLICKED, (void*)(intptr_t)i);
         lv_obj_add_event_cb(tile, favPressDbg, LV_EVENT_PRESSED, (void*)(intptr_t)i);
@@ -527,8 +527,8 @@ static void buildGrid(void) {
         lv_obj_set_style_bg_opa(f.box, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(f.box, SMIN(12), 0);
         lv_obj_set_style_clip_corner(f.box, true, 0);
-        lv_obj_remove_flag(f.box, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(f.box, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_clickable(f.box, false);
+        lv_obj_set_scrollable(f.box, false);
 
         f.icon = lv_label_create(f.box);
         lv_label_set_text(f.icon, iconFor(f.xml));
@@ -667,7 +667,7 @@ static void createFavoritesScreen(void) {
     scr_fav = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_fav, AMB_BG, 0);
     lv_obj_set_style_bg_opa(scr_fav, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(scr_fav, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(scr_fav, false);
 
     // Header: back to the player, title, and a way into every other source.
     lv_obj_t* back = lv_button_create(scr_fav);
@@ -802,6 +802,27 @@ static void forEachFavItem(const String& didl, F fn) {
         if (r < 0 || re < 0 || re > e) continue;
         if (!fn(s, e + 7, r + 1, re)) break;
     }
+}
+
+// The favourite's own name for the stream playing, or "". UI task only.
+String favoriteTitleForUri(const String& uri) {
+    static String last_uri, last_title;
+    static uint32_t last_gen = 0;
+    if (uri.length() == 0) return "";
+    bool changed;
+    const String& didl = favLookupDidl(&changed);
+    if (uri == last_uri && fav_didl_gen == last_gen) return last_title;
+    last_uri = uri;
+    last_gen = fav_didl_gen;
+    last_title = "";
+    const String want = streamKey(uri);
+    if (want.length() == 0) return "";
+    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
+        if (streamKey(didl.substring(rs, re)) != want) return true;
+        last_title = sonos.decodeHTML(sonos.extractXML(didl.substring(s, e), "dc:title"));
+        return false;
+    });
+    return last_title;
 }
 
 String favoriteArtForUri(const String& uri) {
@@ -949,7 +970,7 @@ int favShelfRefresh(lv_obj_t* row, const String& uri, int n, int tile, bool labe
             lv_obj_set_size(col, tile, LV_SIZE_CONTENT);
             lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_style_pad_row(col, SMIN(6), 0);
-            lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_scrollable(col, false);
             parent = col;
         }
         lv_obj_t* cell = lv_obj_create(parent);
@@ -960,8 +981,8 @@ int favShelfRefresh(lv_obj_t* row, const String& uri, int n, int tile, bool labe
         lv_obj_set_style_bg_color(cell, lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_bg_opa(cell, LV_OPA_20, 0);
         lv_obj_set_style_opa(cell, LV_OPA_60, LV_STATE_PRESSED);
-        lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_scrollable(cell, false);
+        lv_obj_set_clickable(cell, true);
         lv_obj_add_event_cb(cell, shelfTileClicked, LV_EVENT_CLICKED, (void*)(intptr_t)i);
         lv_obj_add_event_cb(cell, favPressDbg, LV_EVENT_PRESSED, (void*)(intptr_t)i);
         lv_obj_add_event_cb(cell, favPressDbg, LV_EVENT_PRESS_LOST, (void*)(intptr_t)i);
@@ -973,7 +994,7 @@ int favShelfRefresh(lv_obj_t* row, const String& uri, int n, int tile, bool labe
             lv_obj_set_size(img, tile, tile);
             lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CENTER);
             lv_obj_center(img);
-            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(img, false);
         } else {
             lv_obj_t* l = lv_label_create(cell);
             lv_label_set_text(l, sonos.decodeHTML(sonos.extractXML(t.xml, "dc:title")).c_str());

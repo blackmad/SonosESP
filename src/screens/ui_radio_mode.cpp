@@ -36,7 +36,7 @@ static void setTextIfChanged(lv_obj_t* lbl, const char* txt) {
     lv_label_set_text(lbl, txt);
 }
 static void setHiddenIfChanged(lv_obj_t* obj, bool hidden) {
-    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) == hidden) return;
+    if (!obj || lv_obj_is_hidden(obj) == hidden) return;
     lv_obj_set_hidden(obj, hidden);
 }
 
@@ -46,9 +46,31 @@ static void setHiddenIfChanged(lv_obj_t* obj, bool hidden) {
 // single "..."-truncated line, and tapping it opens the full text in a modal.
 static lv_obj_t* nts_modal = nullptr;
 
+static lv_obj_t*   nts_btn_follow = nullptr;    // children of nts_modal
+static lv_obj_t*   nts_btn_bookmark = nullptr;
+static lv_timer_t* nts_save_timer = nullptr;
+
+static void ntsSaveButtonsRefresh(lv_timer_t*) {
+    if (!nts_modal || !nts_btn_follow) return;
+    NtsSaved st;
+    const bool known = ntsSavedSnapshot(&st);
+    auto paint = [&](lv_obj_t* b, bool on, const char* off_txt, const char* on_txt) {
+        lv_obj_t* l = lv_obj_get_child(b, 0);
+        const char* t = !known ? "..." : (on ? on_txt : off_txt);
+        if (strcmp(lv_label_get_text(l), t) != 0) lv_label_set_text(l, t);
+        lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_text_color(l, on ? lv_color_black() : COL_TEXT, 0);
+        lv_obj_set_style_opa(b, (st.busy || !known) ? LV_OPA_50 : LV_OPA_COVER, 0);
+    };
+    paint(nts_btn_follow,   st.followed,   "Follow show",      "Following");
+    paint(nts_btn_bookmark, st.bookmarked, "Bookmark episode", "Bookmarked");
+}
+
 static void ntsModalClose(lv_event_t* e) {
     (void)e;
     if (!nts_modal) return;
+    if (nts_save_timer) { lv_timer_delete(nts_save_timer); nts_save_timer = nullptr; }
+    nts_btn_follow = nts_btn_bookmark = nullptr;
     lv_obj_t* m = nts_modal;
     nts_modal = nullptr;
     lv_obj_delete_async(m);   // we may be inside one of its own event callbacks
@@ -64,7 +86,7 @@ static void ntsModalOpen(void) {
     lv_obj_set_size(nts_modal, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_bg_color(nts_modal, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(nts_modal, LV_OPA_70, 0);
-    lv_obj_add_flag(nts_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(nts_modal, true);
     lv_obj_add_event_cb(nts_modal, ntsModalClose, LV_EVENT_CLICKED, NULL);
 
     // Text column on the left (scrolls), QR code for the episode on the right.
@@ -90,7 +112,7 @@ static void ntsModalOpen(void) {
     lv_obj_set_style_pad_row(text, SY(12), 0);
     lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(text, LV_DIR_VER);
-    lv_obj_add_flag(text, LV_OBJ_FLAG_EVENT_BUBBLE);   // a tap still closes
+    lv_obj_set_event_bubble(text, true);   // a tap still closes
 
     lv_obj_t* title = lv_label_create(text);
     lv_obj_set_width(title, LV_PCT(100));
@@ -110,6 +132,37 @@ static void ntsModalOpen(void) {
         lv_obj_set_style_text_color(l, COL_TEXT2, 0);
     }
 
+    // Follow the show / bookmark this episode on the NTS account.
+    if (nts.showAlias[0]) {
+        lv_obj_t* row = lv_obj_create(text);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(row, SX(12), 0);
+        auto mk = [&](lv_event_cb_t cb) {
+            lv_obj_t* b = lv_button_create(row);
+            lv_obj_set_height(b, SMIN(44));
+            lv_obj_set_style_pad_hor(b, SX(18), 0);
+            lv_obj_set_style_radius(b, SMIN(22), 0);
+            lv_obj_set_style_bg_color(b, lv_color_white(), 0);
+            lv_obj_set_style_border_color(b, lv_color_white(), 0);
+            lv_obj_set_style_border_width(b, 1, 0);
+            lv_obj_set_style_border_opa(b, LV_OPA_60, 0);
+            lv_obj_set_style_shadow_width(b, 0, 0);
+            lv_obj_t* l = lv_label_create(b);
+            lv_label_set_text(l, "...");
+            lv_obj_set_style_text_font(l, &font_text_14, 0);
+            lv_obj_center(l);
+            lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);   // does not bubble: no close
+            return b;
+        };
+        nts_btn_follow = mk([](lv_event_t*) { ntsRequestFollowToggle(); });
+        nts_btn_bookmark = mk([](lv_event_t*) { ntsRequestBookmarkToggle(); });
+        if (!nts.episodeAlias[0]) lv_obj_set_hidden(nts_btn_bookmark, true);
+        nts_save_timer = lv_timer_create(ntsSaveButtonsRefresh, 250, NULL);
+        ntsSaveButtonsRefresh(nullptr);
+    }
+
     lv_obj_t* body = lv_label_create(text);
     lv_obj_set_width(body, LV_PCT(100));
     lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
@@ -125,7 +178,7 @@ static void ntsModalOpen(void) {
         lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(col, SY(8), 0);
-        lv_obj_add_flag(col, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_set_event_bubble(col, true);
 
         const int qr = SMIN(220);
         lv_obj_t* box = lv_obj_create(col);
@@ -134,7 +187,7 @@ static void ntsModalOpen(void) {
         lv_obj_set_style_bg_color(box, lv_color_hex(0xEDE9E1), 0);
         lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(box, SMIN(10), 0);
-        lv_obj_add_flag(box, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_set_event_bubble(box, true);
         lv_obj_t* code = lv_qrcode_create(box);
         lv_qrcode_set_size(code, qr - 2 * SMIN(10));
         lv_qrcode_set_dark_color(code, lv_color_hex(0x000000));
@@ -180,17 +233,17 @@ static void ntsDescApply(bool nts) {
         nts_desc_lbl = lbl;
         nts_desc_prev_mode = lv_label_get_long_mode(lbl);
         nts_desc_prev_h = lv_obj_get_style_height(lbl, LV_PART_MAIN);
-        nts_desc_prev_clickable = lv_obj_has_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+        nts_desc_prev_clickable = lv_obj_is_clickable(lbl);
         // DOT needs a bounded height, otherwise the label wraps instead of
         // truncating.
         lv_obj_set_height(lbl, lv_font_get_line_height(lv_obj_get_style_text_font(lbl, LV_PART_MAIN)));
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
-        lv_obj_add_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(lbl, true);
         lv_obj_set_ext_click_area(lbl, SMIN(12));
     } else if (!nts && nts_desc_lbl && nts_desc_lbl == lbl) {
         lv_label_set_long_mode(lbl, nts_desc_prev_mode);
         lv_obj_set_height(lbl, nts_desc_prev_h);
-        if (!nts_desc_prev_clickable) lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+        if (!nts_desc_prev_clickable) lv_obj_set_clickable(lbl, false);
         nts_desc_lbl = nullptr;
     }
     if (!nts && nts_modal) ntsModalClose(nullptr);
@@ -289,9 +342,10 @@ void updateRadioModeUI() {
     // of the shared slot left that fix half-done: the polling task reassigns all
     // three in updateTrackInfo()/updateMediaInfo(), and a String assignment
     // frees the buffer we would still be reading.
-    String stationName, curTrack, curArtist;
+    String stationName, curTrack, curArtist, curUri;
     if (xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(30))) {
         stationName = dev->radioStationName;
+        curUri      = dev->currentURI;
         curTrack    = dev->currentTrack;
         curArtist   = dev->currentArtist;
         xSemaphoreGive(sonos.getDeviceMutex());
@@ -301,6 +355,11 @@ void updateRadioModeUI() {
 
     String displayTitle = "";
     String displayArtist = "";
+
+    // A direct stream often has no station name, and its "track" is just the
+    // mount point ("live", "bbc_world_service"). The favourite it was started
+    // from knows the real name.
+    if (stationName.length() == 0) stationName = favoriteTitleForUri(curUri);
 
     // Priority 1: Use radioStationName from GetMediaInfo (the actual station name)
     if (stationName.length() > 0) {
@@ -317,6 +376,13 @@ void updateRadioModeUI() {
                       track.indexOf("accessKey=") > 0 ||
                       track.indexOf("index-cmaf") >= 0 ||
                       track.indexOf("index-ts") >= 0);
+        // An identifier rather than words: one token with an underscore, or
+        // all lower case ("bbc_world_service", "live", "fip-midfi").
+        if (!isJunk && track.indexOf(' ') < 0) {
+            bool upper = false;
+            for (size_t i = 0; i < track.length(); i++) if (isupper((unsigned char)track[i])) { upper = true; break; }
+            if (track.indexOf('_') >= 0 || !upper) isJunk = true;
+        }
 
         if (!isJunk) {
             // If we have a station name, use currentTrack as the "now playing" info
@@ -364,6 +430,16 @@ void updateRadioModeUI() {
         setTextIfChanged(lbl_next_title,  nts_now.tags[0] ? nts_now.tags : nts_now.location);
         setTextIfChanged(lbl_next_artist, nts_now.description);
     }
+    // The track itself, from NTS's live tracklist (channels and mixtapes),
+    // when one is identified. The show stays on the ON AIR card.
+    static NtsTrack trk;
+    if (ntsTrackSnapshot(&trk)) {
+        displayTitle = trk.title;
+        String where = nts ? String("NTS ") + String((unsigned)nts_now.channel) : stationName;
+        displayArtist = trk.artists[0] ? String(trk.artists) : String("");
+        if (where.length()) displayArtist += displayArtist.length() ? String(" \xC2\xB7 ") + where : where;
+    }
+
     // Every tick, not latched: a theme rebuild hands us fresh widgets.
     setHiddenIfChanged(lbl_next_header, !nts);
     setHiddenIfChanged(lbl_next_title,  !nts);

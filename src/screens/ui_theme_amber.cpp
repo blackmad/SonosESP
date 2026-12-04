@@ -364,7 +364,7 @@ bool amberShelfQr(const char* url) {
         lv_obj_set_style_bg_opa(ap_shelf_qr_box, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(ap_shelf_qr_box, SMIN(8), 0);
         lv_obj_set_scrollable(ap_shelf_qr_box, false);
-        lv_obj_remove_flag(ap_shelf_qr_box, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(ap_shelf_qr_box, false);
 
         ap_shelf_qr = lv_qrcode_create(ap_shelf_qr_box);
         lv_qrcode_set_size(ap_shelf_qr, SMIN(box) - 2 * SMIN(pad));
@@ -630,8 +630,8 @@ static void buildAmberCommon() {
         lv_obj_set_size(scrim, SX(800), SY(480));
         lv_obj_set_style_bg_color(scrim, lv_color_hex(0x000000), 0);
         lv_obj_set_style_bg_opa(scrim, LV_OPA_50, 0);
-        lv_obj_remove_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(scrim, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_clickable(scrim, false);
+        lv_obj_set_scrollable(scrim, false);
     }
 
     // Transparent layers, matching Classic's parenting so setLineInMode() and
@@ -678,8 +678,8 @@ static void buildAmberCommon() {
         lv_obj_set_style_transform_pivot_x(g_art_box, LV_PCT(50), 0);
         lv_obj_set_style_transform_pivot_y(g_art_box, LV_PCT(50), 0);
         lv_obj_set_style_transform_scale(g_art_box, LV_SCALE_NONE, 0);
-        lv_obj_remove_flag(g_art_box, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(g_art_box, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_scrollable(g_art_box, false);
+        lv_obj_set_clickable(g_art_box, false);
         art_parent = g_art_box;
     }
     img_album = lv_image_create(art_parent);
@@ -731,8 +731,8 @@ static void buildAmberCommon() {
         lv_obj_set_pos(band, 0, SY(AP_SHELF_Y));
         lv_obj_set_style_bg_color(band, lv_color_hex(0x000000), 0);
         lv_obj_set_style_bg_opa(band, LV_OPA_TRANSP, 0);   // space, not a box
-        lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(band, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_clickable(band, false);
+        lv_obj_set_scrollable(band, false);
     }
     ap_shelf_next = lv_obj_create(panel_art);
     lv_obj_remove_style_all(ap_shelf_next);
@@ -944,14 +944,14 @@ static void buildAmberCommon() {
     ap_clk_sec = nullptr;
     {
         lv_obj_t* groove = ambRect(ap_shelf_clock, shelf_w, 1, AMB_LINE);
-        lv_obj_add_flag(groove, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_set_ignore_layout(groove, true);
         // X offset 0: lv_obj_align() resolves against the parent's CONTENT area,
         // which the pad_left above has already inset by AP_SHELF_PAD. Passing
         // the pad again here would indent it twice.
         lv_obj_align(groove, LV_ALIGN_BOTTOM_LEFT, 0, -SY(16));
 
         ap_clk_sec = ambRect(ap_shelf_clock, shelf_w, 1, AMB_ACCENT);
-        lv_obj_add_flag(ap_clk_sec, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_set_ignore_layout(ap_clk_sec, true);
         lv_obj_align(ap_clk_sec, LV_ALIGN_BOTTOM_LEFT, 0, -SY(16));
     }
 

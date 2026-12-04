@@ -3,6 +3,7 @@
 One-time NTS sign-in for the live tracklist ("what track is playing").
 
     uv run scripts/nts_login.py
+    <password-manager-cli> | uv run scripts/nts_login.py you@example.com
 
 NTS's live tracklist (live_tracks in their Firestore, project nts-ios-app) is
 a Supporters feature, so reading it needs a signed-in NTS account. This asks
@@ -64,8 +65,13 @@ def latest_track(id_token, stream_id):
 
 
 def main():
-    email = input("NTS email: ").strip()
-    password = getpass.getpass("NTS password (not shown, not saved): ")
+    email = input("NTS email: ").strip() if len(sys.argv) < 2 else sys.argv[1]
+    if sys.stdin.isatty():
+        password = getpass.getpass("NTS password (not shown, not saved): ")
+    else:
+        # Piped in, e.g. from a password manager's CLI:
+        #   <password-cli> | uv run scripts/nts_login.py you@example.com
+        password = sys.stdin.readline().rstrip("\r\n")
     r = post("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + API_KEY,
              {"email": email, "password": password, "returnSecureToken": True})
     del password
@@ -75,7 +81,7 @@ def main():
     print(f"Signed in. Refresh token saved to {os.path.normpath(OUT)} (gitignored).")
 
     print("Checking the live tracklist with it:")
-    for sid in ("1", "2", "poolside"):
+    for sid in ("nts1", "nts2", "poolside"):   # channels are "nts1"/"nts2"; mixtapes by alias
         print(f"  {sid:>9}: {latest_track(r['idToken'], sid)}")
     return 0
 
