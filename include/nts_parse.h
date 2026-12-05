@@ -42,6 +42,12 @@ inline int channelFromUri(const char* uri) {
             return 0;
         }
     }
+    // What the speaker resolves those to: .../radiomast.io/nts1 (or nts2).
+    if (const char* rm = findNoCase(uri, "radiomast.io/nts")) {
+        const char c = rm[16];
+        if ((c == '1' || c == '2') && !isdigit((unsigned char)rm[17])) return c - '0';
+        return 0;
+    }
     const char* host = findNoCase(uri, "ntslive");
     if (!host) return 0;
     const char* s = findNoCase(host, "stream2");
@@ -77,10 +83,37 @@ inline int channelFromName(const char* name) {
 // mixtape's alias ("poolside"). Mixtapes play from
 // stream-mixtape-geo.ntslive.net/mixtape<N>; N -> alias from
 // https://www.nts.live/api/v2/mixtapes. nullptr when not NTS or unknown.
+// NTS's own Sonos service names its mixtapes by genre
+// (x-sonosapi-stream:jazz?sid=230 is Expansions) and plays them from
+// radiomast.io/<uuid>, so the service item id is what identifies them.
+inline const char* mixtapeFromServiceUri(const char* uri) {
+    if (!uri || strncasecmp(uri, "x-sonosapi-", 11) != 0) return nullptr;
+    const char* id = strchr(uri, ':');
+    const char* q = id ? strchr(id, '?') : nullptr;
+    const char* sid = q ? findNoCase(q, "sid=230") : nullptr;
+    if (!sid) return nullptr;
+    if (isdigit((unsigned char)sid[7])) return nullptr;          // sid=2301
+    if (sid[-1] != '?' && sid[-1] != '&') return nullptr;
+    ++id;
+    const size_t n = (size_t)(q - id);
+    static const struct { const char* svc; const char* alias; } kSvc[] = {
+        {"poolside", "poolside"}, {"ambient", "slow-focus"}, {"hip-hop", "100-percent-hip-hop"},
+        {"folk", "memory-lane"}, {"dance", "4-to-the-floor"}, {"reggae", "island-time"},
+        {"postpunk", "the-tube"}, {"classical", "sheet-music"}, {"soul", "feelings"},
+        {"jazz", "expansions"}, {"trap", "rap-house"}, {"labyrinth", "labyrinth"},
+        {"sweat", "sweat"}, {"otaku", "otaku"}, {"metal", "the-pit"},
+        {"fieldrecordings", "field-recordings"},
+    };
+    for (const auto& e : kSvc)
+        if (strlen(e.svc) == n && strncasecmp(id, e.svc, n) == 0) return e.alias;
+    return nullptr;
+}
+
 inline const char* streamIdFromUri(const char* uri) {
     const int c = channelFromUri(uri);
     if (c == 1) return "nts1";
     if (c == 2) return "nts2";
+    if (const char* alias = mixtapeFromServiceUri(uri)) return alias;
     const char* h = uri ? findNoCase(uri, "ntslive") : nullptr;
     const char* m = h ? findNoCase(h, "mixtape") : nullptr;
     if (!m) return nullptr;

@@ -47,11 +47,14 @@ bool ntsSavedSnapshot(NtsSaved* out);       // false if not known for the show o
 void ntsRequestFollowToggle(void);          // UI task; done on the polling task
 void ntsRequestBookmarkToggle(void);
 
-// Polling task, once per cycle with the current transport's URI, station name
-// and dc:title. Cheap unless a fetch is due. Returns true if it used the
-// network (so the caller can give the link the usual breather).
-bool ntsPollStep(bool isRadio, const String& uri, const String& stationName,
-                 const String& trackTitle);
+// Polling task, once per cycle with the transport's media URI (what was
+// started: "x-sonosapi-stream:jazz?sid=230" for NTS's own service), its track
+// URI (the stream that resolved to: ".../radiomast.io/<uuid>", or NTS's own
+// host through TuneIn), the station name and dc:title. Cheap unless a fetch
+// is due. Returns true if it used the network (so the caller can give the
+// link the usual breather).
+bool ntsPollStep(bool isRadio, const String& mediaUri, const String& uri,
+                 const String& stationName, const String& trackTitle);
 
 // The track on air, from NTS's live tracklist (needs the account token from
 // scripts/nts_login.py, embedded at build time). Channels 1/2 and mixtapes.

@@ -342,10 +342,11 @@ void updateRadioModeUI() {
     // of the shared slot left that fix half-done: the polling task reassigns all
     // three in updateTrackInfo()/updateMediaInfo(), and a String assignment
     // frees the buffer we would still be reading.
-    String stationName, curTrack, curArtist, curUri;
+    String stationName, curTrack, curArtist, curUri, curMedia;
     if (xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(30))) {
         stationName = dev->radioStationName;
         curUri      = dev->currentURI;
+        curMedia    = dev->mediaURI;
         curTrack    = dev->currentTrack;
         curArtist   = dev->currentArtist;
         xSemaphoreGive(sonos.getDeviceMutex());
@@ -359,7 +360,7 @@ void updateRadioModeUI() {
     // A direct stream often has no station name, and its "track" is just the
     // mount point ("live", "bbc_world_service"). The favourite it was started
     // from knows the real name.
-    if (stationName.length() == 0) stationName = favoriteTitleForUri(curUri);
+    if (stationName.length() == 0) stationName = favoriteTitleForUri(curMedia, curUri);
 
     // Priority 1: Use radioStationName from GetMediaInfo (the actual station name)
     if (stationName.length() > 0) {

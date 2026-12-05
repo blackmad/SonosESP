@@ -282,9 +282,11 @@ void openFavorites(void);   // Standalone Favorites grid (ui_favorites_screen.cp
 void browseSetRoot(const String& id, const String& title);
 void browseActivateItem(const String& id, const String& itemXML, bool isContainer);
 void idleHomeTick(void);    // main loop: nothing playing -> show Favorites
-String favoriteTitleForUri(const String& uri);  // name of the favourite playing this stream, or ""
-String favoriteArtForUri(const String& uri);  // art of the favourite playing this stream, or ""
-bool favoriteStep(const String& uri, int dir);
+// The favourite a station was started from, by the transport's media URI
+// (a music service's station) or its track URI (a bare stream).
+String favoriteTitleForUri(const String& mediaUri, const String& uri);  // its name, or ""
+String favoriteArtForUri(const String& mediaUri, const String& uri);    // its art, or ""
+bool favoriteStep(const String& mediaUri, const String& uri, int dir);
 // Fill `row` with up to n favourite tiles (tile px square), leaving out the
 // stream `uri`. Cheap when nothing changed. Returns how many it shows.
 int  favShelfRefresh(lv_obj_t* row, const String& uri, int n, int tile, bool labels);

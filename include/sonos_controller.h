@@ -110,6 +110,10 @@ struct SonosDevice {
     bool hasLineIn;               // Player HAS a physical line-in (Five/Amp/Port/Beam; not One/SL)
     bool isTvAudio;               // True if playing TV audio (x-sonos-htastream: URI)
     String currentURI;            // Track URI (needed for radio detection)
+    String mediaURI;              // Transport URI from GetMediaInfo, radio only: for a music
+                                  // service's station it is the favourite's own address
+                                  // (x-sonosapi-stream:r%3a407147?sid=268...), where the
+                                  // track URI is the stream the service resolved it to
     String radioStationName;      // Station name from GetMediaInfo's CurrentURIMetaData
     String radioStationArtURL;    // Station logo URL (fallback when song has no art)
     String streamContent;         // Current song from r:streamContent (if available)

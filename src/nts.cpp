@@ -573,8 +573,12 @@ static bool savedStep(void) {
 }
 
 // Polling task: the tracklist half. Returns true if the network was used.
-static bool trackStep(bool isRadio, const String& uri) {
-    const char* sid = (isRadio && NTS_REFRESH_TOKEN[0]) ? nts::streamIdFromUri(uri.c_str()) : nullptr;
+static bool trackStep(bool isRadio, const String& mediaUri, const String& uri) {
+    const char* sid = nullptr;
+    if (isRadio && NTS_REFRESH_TOKEN[0]) {
+        sid = nts::streamIdFromUri(mediaUri.c_str());
+        if (!sid) sid = nts::streamIdFromUri(uri.c_str());
+    }
     if (sid != s_track_sid) {
         s_track_sid = sid;
         NtsTrack none = {};
@@ -586,20 +590,19 @@ static bool trackStep(bool isRadio, const String& uri) {
     return fetchTrack(sid);
 }
 
-bool ntsPollStep(bool isRadio, const String& uri, const String& stationName,
-                 const String& trackTitle) {
-    if (trackStep(isRadio, uri)) return true;   // one network use per cycle
+bool ntsPollStep(bool isRadio, const String& mediaUri, const String& uri,
+                 const String& stationName, const String& trackTitle) {
+    if (trackStep(isRadio, mediaUri, uri)) return true;   // one network use per cycle
     if (savedStep()) return true;
-    const int ch = isRadio ? nts::detectChannel(uri.c_str(), stationName.c_str(),
-                                                trackTitle.c_str())
-                           : 0;
+    int ch = isRadio ? nts::channelFromUri(mediaUri.c_str()) : 0;
+    if (isRadio && !ch) ch = nts::detectChannel(uri.c_str(), stationName.c_str(), trackTitle.c_str());
 
     if (isRadio && uri != s_last_logged_uri) {
         // Once per station: lets a user report what their speaker sends if
         // detection misses it.
         s_last_logged_uri = uri;
-        Serial.printf("[NTS] Radio uri='%s' station='%s' title='%s' -> channel %d\n",
-                      uri.c_str(), stationName.c_str(), trackTitle.c_str(), ch);
+        Serial.printf("[NTS] Radio media='%s' uri='%s' station='%s' title='%s' -> channel %d\n",
+                      mediaUri.c_str(), uri.c_str(), stationName.c_str(), trackTitle.c_str(), ch);
     }
 
     if (ch != s_channel) {

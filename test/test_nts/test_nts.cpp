@@ -25,6 +25,19 @@ static void test_uri_channels() {
     TEST_ASSERT_EQUAL(2, channelFromUri("x-sonosapi-stream:nts2?sid=230&flags=8292&sn=2"));
     TEST_ASSERT_EQUAL(0, channelFromUri("x-sonosapi-stream:nts12?sid=230"));
     TEST_ASSERT_EQUAL_STRING("nts2", streamIdFromUri("x-sonosapi-stream:nts2?sid=230&flags=8292&sn=2"));
+    // ...and what the speaker resolves those to
+    TEST_ASSERT_EQUAL(1, channelFromUri("x-rincon-mp3radio://https://audio-edge-sb7rk.ams.i.radiomast.io/nts1"));
+    TEST_ASSERT_EQUAL(2, channelFromUri("x-rincon-mp3radio://https://audio-edge-sb7rk.ams.i.radiomast.io/nts2"));
+    TEST_ASSERT_EQUAL(0, channelFromUri("aac://https://audio-edge-sb7rk.ams.i.radiomast.io/69ccea30-e40f"));
+    // Mixtapes from the NTS service: named by genre, not by mixtape number
+    TEST_ASSERT_EQUAL_STRING("expansions", streamIdFromUri("x-sonosapi-stream:jazz?sid=230&flags=8232&sn=2"));
+    TEST_ASSERT_EQUAL_STRING("slow-focus", streamIdFromUri("x-sonosapi-stream:ambient?sid=230&flags=8292&sn=2"));
+    TEST_ASSERT_EQUAL_STRING("field-recordings", streamIdFromUri("x-sonosapi-stream:fieldrecordings?sid=230"));
+    TEST_ASSERT_EQUAL_STRING("poolside", streamIdFromUri("x-sonosapi-stream:poolside?flags=8292&sid=230"));
+    TEST_ASSERT_NULL(streamIdFromUri("x-sonosapi-stream:jazz?sid=268&flags=8232"));   // another service
+    TEST_ASSERT_NULL(streamIdFromUri("x-sonosapi-stream:jazz?sid=2301"));
+    TEST_ASSERT_NULL(streamIdFromUri("x-sonosapi-stream:jazzy?sid=230"));
+    TEST_ASSERT_EQUAL(0, channelFromUri("x-sonosapi-stream:jazz?sid=230"));
 }
 
 static void test_name_channels() {

@@ -1672,6 +1672,7 @@ bool SonosController::updateMediaInfo() {
         if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
             dev->radioStationName = "";
             dev->radioStationArtURL = "";
+            dev->mediaURI = "";
             xSemaphoreGive(deviceMutex);
         }
         return true;
@@ -1681,6 +1682,8 @@ bool SonosController::updateMediaInfo() {
     if (resp.length() == 0) return false;
 
     if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
+        dev->mediaURI = decodeHTML(extractXML(resp, "CurrentURI"));
+
         // Extract CurrentURIMetaData
         String meta = extractXML(resp, "CurrentURIMetaData");
         meta = decodeHTML(meta);
@@ -2547,7 +2550,7 @@ void SonosController::pollingTaskFunction(void* param) {
             // NTS 1/2: show title and artwork from nts.live (src/nts.cpp).
             // This task is the only writer of these fields, so reading them
             // here without deviceMutex is safe. Cheap unless a fetch is due.
-            if (ntsPollStep(dev->isRadioStation, dev->currentURI,
+            if (ntsPollStep(dev->isRadioStation, dev->mediaURI, dev->currentURI,
                             dev->radioStationName, dev->currentTrack)) {
                 ctrl->notifyUI(UPDATE_TRACK_INFO);
                 vTaskDelay(pdMS_TO_TICKS(200));

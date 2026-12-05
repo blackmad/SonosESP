@@ -33,6 +33,7 @@
 #include "amber_icons.h"
 #include "ui_icons.h"
 #include "fav_bundle.h"   // favourites + art bundled at build time
+#include "stream_key.h"
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -740,24 +741,16 @@ static void createFavoritesScreen(void) {
 // ── Player fallback: a favourite's art for the stream that is loaded ────────
 // Radio favourites made from a bare stream URL carry no logo in their stream
 // metadata, so a stopped or paused station has nothing for the player to show.
-// The favourite it was started from does. Matched on the stream address with
-// the Sonos scheme, http(s):// and query stripped, since the speaker reports
-// x-rincon-mp3radio://http://host/path where the favourite says
-// x-rincon-mp3radio://host/path.
+// The favourite it was started from does. Matched on a key that is equal for
+// the favourite's <res> and what the speaker reports (include/stream_key.h):
+// for a bare stream the speaker says x-rincon-mp3radio://http://host/path
+// where the favourite says x-rincon-mp3radio://host/path; for a music
+// service's station only the transport (media) URI names it, as the track URI
+// is the stream the service resolved it to, so callers pass both.
 static String streamKey(const String& raw) {
-    String u = decodeHTMLEntities(raw);
-    u.trim();
-    int colon = u.indexOf(':');
-    if (colon > 0 && u.startsWith("x-")) {
-        u = u.substring(colon + 1);
-        if (u.startsWith("//")) u = u.substring(2);
-    }
-    if (u.startsWith("http://"))  u = u.substring(7);
-    if (u.startsWith("https://")) u = u.substring(8);
-    int q = u.indexOf('?');
-    if (q >= 0) u = u.substring(0, q);
-    while (u.endsWith("/")) u.remove(u.length() - 1);
-    return u;
+    char buf[256];
+    streamkey::make(decodeHTMLEntities(raw).c_str(), buf, sizeof(buf));
+    return String(buf);
 }
 
 // The favourites list for lookups from the player: what the grid has shown,
@@ -804,48 +797,62 @@ static void forEachFavItem(const String& didl, F fn) {
     }
 }
 
-// The favourite's own name for the stream playing, or "". UI task only.
-String favoriteTitleForUri(const String& uri) {
+// The favourite holding the station that plays: the one whose <res> matches
+// the media URI, else the track URI. False when none does.
+static bool favFind(const String& didl, const String& media, const String& track, int* s0, int* e0) {
+    const String wantMedia = streamKey(media), wantTrack = streamKey(track);
+    if (!wantMedia.length() && !wantTrack.length()) return false;
+    int ts = -1, te = -1;
+    bool hit = false;
+    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
+        const String k = streamKey(didl.substring(rs, re));
+        if (wantMedia.length() && k == wantMedia) { *s0 = s; *e0 = e; hit = true; return false; }
+        if (ts < 0 && wantTrack.length() && k == wantTrack) { ts = s; te = e; }
+        return true;
+    });
+    if (hit) return true;
+    if (ts < 0) return false;
+    *s0 = ts; *e0 = te;
+    return true;
+}
+
+// The favourite's own name for the station playing, or "". UI task only.
+String favoriteTitleForUri(const String& mediaUri, const String& uri) {
     static String last_uri, last_title;
     static uint32_t last_gen = 0;
-    if (uri.length() == 0) return "";
+    if (uri.length() == 0 && mediaUri.length() == 0) return "";
     bool changed;
     const String& didl = favLookupDidl(&changed);
-    if (uri == last_uri && fav_didl_gen == last_gen) return last_title;
-    last_uri = uri;
+    const String both = mediaUri + "\n" + uri;
+    if (both == last_uri && fav_didl_gen == last_gen) return last_title;
+    last_uri = both;
     last_gen = fav_didl_gen;
     last_title = "";
-    const String want = streamKey(uri);
-    if (want.length() == 0) return "";
-    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
-        if (streamKey(didl.substring(rs, re)) != want) return true;
+    int s, e;
+    if (favFind(didl, mediaUri, uri, &s, &e))
         last_title = sonos.decodeHTML(sonos.extractXML(didl.substring(s, e), "dc:title"));
-        return false;
-    });
     return last_title;
 }
 
-String favoriteArtForUri(const String& uri) {
+String favoriteArtForUri(const String& mediaUri, const String& uri) {
     static String last_uri, last_art;
-    if (uri.length() == 0) return "";
+    if (uri.length() == 0 && mediaUri.length() == 0) return "";
     bool changed;
     const String& didl = favLookupDidl(&changed);
-    if (!changed && uri == last_uri) return last_art;
+    const String both = mediaUri + "\n" + uri;
+    if (!changed && both == last_uri) return last_art;
 
-    last_uri = uri;
+    last_uri = both;
     last_art = "";
-    const String want = streamKey(uri);
-    if (want.length() == 0) return "";
-    forEachFavItem(didl, [&](int s, int e, int rs, int re) {
-        if (streamKey(didl.substring(rs, re)) != want) return true;
+    int s, e;
+    if (favFind(didl, mediaUri, uri, &s, &e)) {
         int a = didl.indexOf("<upnp:albumArtURI>", s);
         if (a >= 0 && a < e) {
             a += 18;
             int ae = didl.indexOf("</upnp:albumArtURI>", a);
             if (ae >= 0 && ae < e) last_art = favFetchUrl(didl.substring(a, ae), false);
         }
-        return false;
-    });
+    }
     return last_art;
 }
 
@@ -859,15 +866,16 @@ static bool isStreamRes(const String& res) {
            res.startsWith("aac:")               || res.startsWith("hls-radio:");
 }
 
-bool favoriteStep(const String& uri, int dir) {
+bool favoriteStep(const String& mediaUri, const String& uri, int dir) {
     bool changed;
     const String& didl = favLookupDidl(&changed);
-    const String want = streamKey(uri);
+    int curS = -1, curE;
+    if (!favFind(didl, mediaUri, uri, &curS, &curE)) curS = -1;
     int starts[FAV_MAX], ends[FAV_MAX], n = 0, cur = -1;
     forEachFavItem(didl, [&](int s, int e, int rs, int re) {
         String res = decodeHTMLEntities(didl.substring(rs, re));
         if (!isStreamRes(res)) return true;
-        if (want.length() && streamKey(res) == want) cur = n;
+        if (s == curS) cur = n;
         starts[n] = s; ends[n] = e; n++;
         return n < FAV_MAX;
     });

@@ -194,12 +194,13 @@ static bool radioFavoriteSkip(int dir) {
     if (!radioModeActive() || !themeRadioSkipsFavorites()) return false;
     SonosDevice* d = sonos.getCurrentDevice();
     if (!d) return false;
-    String uri;
+    String uri, media;
     if (xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(30))) {
         uri = d->currentURI;
+        media = d->mediaURI;
         xSemaphoreGive(sonos.getDeviceMutex());
     }
-    return favoriteStep(uri, dir);
+    return favoriteStep(media, uri, dir);
 }
 
 void ev_prev(lv_event_t* e) {
@@ -2303,9 +2304,10 @@ static void updateAlbumArtRequest(SonosDevice* d) {
     // Strings the polling task rewrites under deviceMutex (updateTrackInfo/updateMediaInfo).
     // Snapshot them into locals once under the lock, then use the locals throughout —
     // lock-free reads risked a torn/dangling pointer. No LVGL call is made under the lock.
-    String s_uri, s_track, s_albumArtURL, s_stationURL;
+    String s_uri, s_media, s_track, s_albumArtURL, s_stationURL;
     if (xSemaphoreTake(sonos.getDeviceMutex(), pdMS_TO_TICKS(30))) {
         s_uri         = d->currentURI;
+        s_media       = d->mediaURI;
         s_track       = d->currentTrack;
         s_albumArtURL = d->albumArtURL;
         s_stationURL  = d->radioStationArtURL;
@@ -2316,7 +2318,7 @@ static void updateAlbumArtRequest(SonosDevice* d) {
 
     // A station with no logo of its own (a favourite made from a bare stream
     // URL reports none, playing or stopped): use the favourite's art.
-    if (d->isRadioStation && s_stationURL.length() == 0) s_stationURL = favoriteArtForUri(s_uri);
+    if (d->isRadioStation && s_stationURL.length() == 0) s_stationURL = favoriteArtForUri(s_media, s_uri);
 
     // NTS 1/2: the show's picture stands in as the "song" art. It changes when
     // the show does, which the artChanged test below picks up like any new art.
