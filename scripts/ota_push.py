@@ -88,27 +88,28 @@ def check_image(image, panel, password):
         fail("this build has network updates turned off or another password: build again without CI set")
 
 
-def send(udp, srv, panel, image, password):
+def connect(udp, srv, panel, image, password):
+    """Offers the image. Returns the panel's connection, or None if none came."""
     offer = (f"SESP1 OFFER {panel.cnonce} {panel.pnonce} {srv.getsockname()[1]} "
              f"{len(image)} {hashlib.sha256(image).hexdigest()}")
     offer = f"{offer} {mac(password, offer)}".encode()
-    key = hmac.new(password.encode(), f"SESP1 KEY {panel.cnonce} {panel.pnonce}".encode(), hashlib.sha256).digest()
 
-    conn = None
+    # The panel tries an offer once, for up to LAN_OTA_CONNECT_MS.
     srv.settimeout(1)
-    for _ in range(20):
+    for _ in range(8):
         udp.sendto(offer, panel.addr)
         try:
             conn, peer = srv.accept()
         except socket.timeout:
             continue
         if peer[0] == panel.addr[0]:
-            break
+            return conn
         conn.close()
-        conn = None
-    if not conn:
-        fail("the panel answered but did not connect back. Check this computer's firewall. Nothing was changed.")
+    return None
 
+
+def send(conn, panel, image, password):
+    key = hmac.new(password.encode(), f"SESP1 KEY {panel.cnonce} {panel.pnonce}".encode(), hashlib.sha256).digest()
     with conn:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         conn.settimeout(QUIET_S)
@@ -205,7 +206,19 @@ def main():
         panel = panels[0]
         print(f"==> panel at {panel.addr[0]}, board {panel.board}")
         check_image(image, panel, password)
-        send(udp, srv, panel, image, password)
+        for attempt in range(4):
+            if attempt:
+                print("==> it did not connect back; offering again")
+                again, _ = find(udp, host, a.port, password, FIND_S, only=panel.addr[0])
+                if not again:
+                    fail("the panel stopped answering. Nothing was changed.")
+                panel = again[0]
+            conn = connect(udp, srv, panel, image, password)
+            if conn:
+                break
+        else:
+            fail("the panel answers but cannot connect back. Check this computer's firewall. Nothing was changed.")
+        send(conn, panel, image, password)
         if not a.no_confirm:
             confirm(udp, host, a.port, password, panel, image[176:184].hex())   # app_elf_sha256
 
