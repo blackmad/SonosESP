@@ -2663,7 +2663,7 @@ void updateUI() {
         s_track   = d->currentTrack;
         s_artist  = d->currentArtist;
         s_album   = d->currentAlbum;
-        s_room    = d->roomName;
+        s_room    = sonos.groupNameLocked(d);
         s_relTime = d->relTime;
         s_repeat  = d->repeatMode;
         xSemaphoreGive(sonos.getDeviceMutex());
@@ -2731,7 +2731,7 @@ void updateUI() {
     // Device name in header
     static String ui_device_name = "";
     if (s_room != ui_device_name || ui_force_refresh) {
-        // Just the room. "Now Playing - " was 14 characters of prefix on the
+        // Just the room, or the group ("Baby + 4"). "Now Playing - " was 14 characters of prefix on the
         // now-playing screen, which pushed the only useful part of the string
         // ("Living Room") out of the box and into an ellipsis. Dropping it means
         // almost every room name now fits outright — which matters beyond

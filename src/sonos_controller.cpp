@@ -3220,6 +3220,21 @@ SonosDevice* SonosController::transportTarget() {
     return isInMultiSpeakerGroup(dev) ? groupCoordinatorFor(dev) : dev;
 }
 
+String SonosController::groupNameLocked(const SonosDevice* dev) const {
+    // Until every room has been met the count would be wrong, then creep up.
+    if (!groupingKnown || dev->groupCoordinatorUUID.length() == 0) return dev->roomName;
+    const SonosDevice* lead = nullptr;
+    int others = 0;
+    // Counted from our own list, not groupMemberCount: that one is the topology's,
+    // where the second speaker of a stereo pair is a member too.
+    for (int i = 0; i < deviceCount; i++) {
+        if (uuidEquals(devices[i].rinconID, dev->groupCoordinatorUUID)) lead = &devices[i];
+        else if (uuidEquals(devices[i].groupCoordinatorUUID, dev->groupCoordinatorUUID)) others++;
+    }
+    if (!lead || others == 0) return dev->roomName;
+    return lead->roomName + " + " + String(others);
+}
+
 SonosDevice* SonosController::groupCoordinatorFor(SonosDevice* dev) {
     if (!dev) return nullptr;
     if (dev->isGroupCoordinator) return dev;

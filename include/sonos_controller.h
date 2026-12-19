@@ -391,6 +391,9 @@ public:
     // The device that owns group state for `dev` — itself when it coordinates, else the
     // coordinator it follows. Returns `dev` when the coordinator is not in our list.
     SonosDevice* groupCoordinatorFor(SonosDevice* dev);
+    // "Baby + 4": the leading room and how many play along, as the Sonos app names
+    // a group. Just the room when it plays alone. Call with deviceMutex held.
+    String groupNameLocked(const SonosDevice* dev) const;
 
     // Where an AVTransport command belongs. AVTransport is a coordinator-level
     // service: addressing a group MEMBER does not merely fail, SetAVTransportURI
