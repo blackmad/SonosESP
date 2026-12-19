@@ -58,3 +58,6 @@ src/generated/
 
 # NTS refresh token from scripts/nts_login.py (account credential, never commit)
 .nts_auth.json
+
+# Password for updates over the local network, made by the first build
+.ota_password

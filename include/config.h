@@ -458,6 +458,14 @@
                                         // lwIP TIME_WAIT = 2×MSL ≈ 12s; 15s gives 3s margin
 #define OTA_DMA_PLATEAU_COUNT   3       // Consecutive seconds with no DMA growth → reboot early
 
+// Updates pushed over the local network (src/lan_ota.cpp)
+#define LAN_OTA_PORT            3232
+#define LAN_OTA_CHUNK           1408    // One TCP segment; a multiple of 32. Same in scripts/ota_push.py
+#define LAN_OTA_POLL_MS         100     // How often to look for an invitation
+#define LAN_OTA_CONNECT_MS      5000    // Connecting back to the computer
+#define LAN_OTA_QUIET_MS        20000   // Max wait for a request in flight to finish
+#define LAN_OTA_STALL_MS        15000   // Give up after this long with no data
+
 // =============================================================================
 // NVS PREFERENCES
 // =============================================================================

@@ -177,6 +177,10 @@ longer means starting the image again. `Resuming from 47%…` is the recovery wo
 let it run. See [Troubleshooting](docs/TROUBLESHOOTING.md#updates-fail-or-stop-partway)
 if it still fails.
 
+Building from source? After one flash over USB, `scripts/flash.sh --ota` builds and
+sends new versions over your own network, with no cable. The build makes a random
+password for it in `.ota_password`; keep that file.
+
 ## First-time setup
 
 1. **Power on** — the Wi-Fi setup screen appears if nothing is configured

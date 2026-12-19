@@ -22,6 +22,7 @@
 #include "ui_fonts.h"
 #include "screenshot.h"
 #include "analytics.h"
+#include "lan_ota.h"
 #if SCREEN_SIZE == 7
 #include "../lib/jd9165_lcd/jd9165_panels.h"
 #endif
@@ -911,6 +912,9 @@ static void mainAppTask(void* param) {
         // "A newer version is available" toast. No-op until its interval is due,
         // and the check itself is gated on WiFi, DMA and the radio being idle.
         otaBackgroundCheckTick();
+
+        // Firmware pushed from a computer on this network (scripts/flash.sh --ota).
+        lanOtaTick();
         lv_tick_inc(3);
 
         // Skip LVGL timer during OTA to prevent PSRAM access during flash writes

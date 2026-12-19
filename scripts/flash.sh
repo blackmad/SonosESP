@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and flash the panel over USB, optionally setting Wi-Fi from the CLI.
+# Build and flash the panel over USB or Wi-Fi, optionally setting Wi-Fi from the CLI.
 #
 #   scripts/flash.sh                          # build + flash app (keeps settings)
 #   scripts/flash.sh --wifi                   # also write Wi-Fi: default SSID, password from macOS keychain
@@ -7,6 +7,8 @@
 #   scripts/flash.sh --wifi "MySSID" "secret" # ...with an explicit password
 #   scripts/flash.sh --full                   # flash bootloader+partitions+app (wipes settings)
 #   scripts/flash.sh --no-build               # flash the last build as-is
+#   scripts/flash.sh --ota                    # build + send over the local network, no cable
+#   scripts/flash.sh --ota 192.168.1.50       # ...to this address, if it is not found by itself
 #   scripts/flash.sh -e esp32_4inch -p /dev/cu.usbmodem1101
 #
 # Why not `pio run -t upload`:
@@ -21,6 +23,10 @@
 #
 # --wifi rewrites the whole NVS partition with ONLY the Wi-Fi credentials, so
 # any other saved settings (speaker, clock, brightness...) reset to defaults.
+#
+# --ota needs a build with src/lan_ota.cpp already on the panel, made from this
+# checkout (the password is in .ota_password). It cannot read the chip revision,
+# so it sends whatever env you name: the default is the rev3 4" board.
 set -euo pipefail
 
 ENV="esp32_4inch_r3"
@@ -33,6 +39,8 @@ DEFAULT_WIFI_SSID="${FLASH_WIFI_SSID:-yuvanest}"
 WIFI_SSID=""
 WIFI_PASS=""
 WIFI=0
+OTA=0
+OTA_HOST=""
 
 # Must match include/config.h (NVS_NAMESPACE / NVS_KEY_SSID / NVS_KEY_PASSWORD)
 # and the nvs row of the partition table (default_16MB.csv).
@@ -40,8 +48,9 @@ NVS_NAMESPACE="sonos_wifi"
 NVS_OFFSET=0x9000
 NVS_SIZE=0x5000
 APP_OFFSET=0x10000
+OTADATA_OFFSET=0xe000
 
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,6 +59,9 @@ while [[ $# -gt 0 ]]; do
     -b|--baud)  BAUD="$2"; shift 2 ;;
     --no-build) BUILD=0; shift ;;
     --full)     FULL=1; shift ;;
+    --ota)
+      OTA=1; shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then OTA_HOST="$1"; shift; fi ;;
     --wifi)
       # Optional SSID and password: positional values that don't look like flags.
       WIFI=1; shift
@@ -60,6 +72,10 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option: $1" >&2; usage 2 ;;
   esac
 done
+
+if [[ $OTA -eq 1 && ( $WIFI -eq 1 || $FULL -eq 1 || -n "$PORT" ) ]]; then
+  echo "--ota sends the app only: it cannot be combined with --wifi, --full or --port" >&2; exit 2
+fi
 
 if [[ $WIFI -eq 1 ]]; then
   WIFI_SSID="${WIFI_SSID:-$DEFAULT_WIFI_SSID}"
@@ -90,14 +106,26 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-command -v uvx >/dev/null || { echo "uvx not found - install uv: brew install uv" >&2; exit 1; }
-ESPTOOL=(uvx --from esptool@latest esptool)
+if [[ $OTA -eq 0 ]]; then
+  command -v uvx >/dev/null || { echo "uvx not found - install uv: brew install uv" >&2; exit 1; }
+  ESPTOOL=(uvx --from esptool@latest esptool)
+fi
 
 if [[ -x "$HOME/.platformio/penv/bin/pio" ]]; then
   PIO="$HOME/.platformio/penv/bin/pio"
 else
   PIO="$(command -v pio || true)"
   [[ -n "$PIO" ]] || { echo "pio not found" >&2; exit 1; }
+fi
+
+if [[ $OTA -eq 1 ]]; then
+  if [[ $BUILD -eq 1 ]]; then
+    echo "==> building $ENV"
+    "$PIO" run -e "$ENV"
+  fi
+  bin=".pio/build/$ENV/firmware.bin"
+  [[ -f "$bin" ]] || { echo "missing $bin - build first" >&2; exit 1; }
+  exec python3 scripts/ota_push.py "$bin" ${OTA_HOST:+--host "$OTA_HOST"}
 fi
 
 if [[ -z "$PORT" ]]; then
@@ -138,6 +166,11 @@ if [[ $FULL -eq 1 ]]; then
 else
   [[ -f "$BUILD_DIR/firmware.bin" ]] || { echo "missing $BUILD_DIR/firmware.bin - build first" >&2; exit 1; }
   args+=("$APP_OFFSET" "$BUILD_DIR/firmware.bin")
+  # This writes the first app slot. After a network update the panel may be
+  # booting the second, so point it back at the first as well.
+  boot_app0="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+  [[ -f "$boot_app0" ]] || { echo "missing $boot_app0 - run a build first" >&2; exit 1; }
+  args+=("$OTADATA_OFFSET" "$boot_app0")
 fi
 
 if [[ $WIFI -eq 1 ]]; then
