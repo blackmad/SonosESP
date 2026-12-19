@@ -206,6 +206,10 @@ bool touch_init(void) {
     // anything inside a scrollable list (the favourites grid and row) were
     // lost. 20px still starts a deliberate drag at once.
     lv_indev_set_scroll_limit(indev, 20);
+    // How much a released list slows per step, in percent. LVGL's default of 10
+    // lets it coast ~9x the speed it was let go at, which overshot whatever was
+    // being aimed for. 25 coasts ~3x: a flick still travels, then stops.
+    lv_indev_set_scroll_throw(indev, 25);
 
     BaseType_t ok = xTaskCreatePinnedToCore(touchSamplerTask, "Touch", TOUCH_TASK_STACK, NULL,
                                             TOUCH_TASK_PRIORITY, NULL, TOUCH_TASK_CORE);
