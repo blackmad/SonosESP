@@ -10,6 +10,7 @@
 #include "ui_fonts.h"
 #include "amber_icons.h"
 #include "amber.h"
+#include "startup_status.h"
 
 // Forward declaration for sidebar (now in ui_sidebar.cpp)
 lv_obj_t* createSettingsSidebar(lv_obj_t* screen, int activeIdx);
@@ -726,6 +727,10 @@ void createBrowseScreen() {
 // with the Favorites grid. `id` is the DIDL object id, `itemXML` the whole
 // <item>/<container> element as browseContent() returned it.
 void browseActivateItem(const String& id, const String& itemXML, bool isContainer) {
+    if (!isContainer && startupKeepTap(id, itemXML)) {
+        lv_screen_load(scr_main);   // which says what it is waiting for
+        return;
+    }
     String uri = sonos.extractXML(itemXML, "res");
     // decodeHTMLEntities(), NOT sonos.decodeHTML(). The DIDL arrives double-
     // escaped, so the <res> still carries &amp; after browseContent()'s pass

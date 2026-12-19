@@ -3077,6 +3077,7 @@ bool SonosController::refreshGroupTopology(bool force, String* keep, size_t* kee
 
     if (keep) { *keep = resp; if (keepLen) *keepLen = declen; }
     last_refresh_ms = millis();
+    if (groups > 0 && unmatched == 0) groupingKnown = true;
     Serial.printf("[GROUP] Topology refreshed: %d group(s) across %d known device(s)%s\n",
                   groups, deviceCount,
                   unmatched ? " - SOME MEMBERS UNMATCHED, see above" : "");

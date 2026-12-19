@@ -23,11 +23,13 @@
 #include "screenshot.h"
 #include "analytics.h"
 #include "lan_ota.h"
+#include "startup_status.h"
 #if SCREEN_SIZE == 7
 #include "../lib/jd9165_lcd/jd9165_panels.h"
 #endif
 
 static volatile bool sonos_started = false;  // true once Sonos tasks are running (written by deferred task, read by mainAppTask)
+static volatile uint32_t wifi_gave_up_ms = 0;      // when the driver stopped trying to join; 0 = it has not
 static volatile bool deferred_discovery_running = false;  // guards the one-shot deferred discovery task (issue #69)
 static TaskHandle_t mainAppTaskHandle = nullptr;
 static void mainAppTask(void* param);            // forward declaration — defined after loop()
@@ -406,7 +408,12 @@ void setup() {
         if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
             Serial.printf("[WIFI] Disconnected, reason %d (rssi %d)\n",
                           info.wifi_sta_disconnected.reason, info.wifi_sta_disconnected.rssi);
+            // The core takes "left the network" as our own wish and does not try
+            // again, unlike for every other reason. At boot it is not our wish.
+            if (info.wifi_sta_disconnected.reason == WIFI_REASON_ASSOC_LEAVE)
+                wifi_gave_up_ms = millis() | 1;
         } else if (ev == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+            wifi_gave_up_ms = 0;
             const uint8_t* b = info.wifi_sta_connected.bssid;
             Serial.printf("[WIFI] Associated: ch %d, AP %02x:%02x:%02x:%02x:%02x:%02x, rssi %d\n",
                           info.wifi_sta_connected.channel, b[0], b[1], b[2], b[3], b[4], b[5],
@@ -447,6 +454,15 @@ void setup() {
     while (WiFi.status() != WL_CONNECTED && tries++ < WIFI_CONNECT_RETRIES) {
         vTaskDelay(pdMS_TO_TICKS(WIFI_CONNECT_TIMEOUT_MS));
         Serial.print(".");
+        // The first join ends with reason 8 on every boot here, about 4s in, and
+        // then nothing happened until checkWiFiReconnect() stepped in a minute
+        // after power-on. Only after that event, so no attempt is cut short.
+        const uint32_t gave_up = wifi_gave_up_ms;
+        if (gave_up && millis() - gave_up >= WIFI_REJOIN_DELAY_MS) {
+            wifi_gave_up_ms = 0;
+            Serial.println("\n[WIFI] Join was dropped - trying again");
+            WiFi.begin(ssid.c_str(), pass.c_str());
+        }
     }
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("\n[WIFI] Connected - IP: %s\n", WiFi.localIP().toString().c_str());
@@ -931,6 +947,7 @@ static void mainAppTask(void* param) {
 
             lv_timer_handler();
             processUpdates();
+            startupTick();
             checkAutoDim();
             checkScreenBlank();
             checkClockTrigger();

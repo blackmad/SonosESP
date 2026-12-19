@@ -147,6 +147,7 @@ private:
     volatile bool discovering = false;
     volatile bool rooms_adopted = false;   // set by runAdoptRooms() once every topology room is known
   public:
+    volatile bool groupingKnown = false;   // a topology read has placed every room in it
     volatile bool topologyStale = true;    // polling task re-reads grouping next cycle (set on room select)
   private:
 

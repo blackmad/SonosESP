@@ -39,6 +39,12 @@
 #define WIFI_INIT_DELAY_MS      2000    // Delay for ESP32-C6 SDIO initialization
 #define WIFI_CONNECT_TIMEOUT_MS 500     // Per-attempt timeout
 #define WIFI_CONNECT_RETRIES    40      // Max connection attempts (40 x 500ms = 20s)
+#define WIFI_REJOIN_DELAY_MS    1000    // Boot: join again this long after the driver gave up
+
+// Before the first speaker answers (src/startup_status.cpp)
+#define STARTUP_NO_SPEAKER_MS   45000   // Network up this long with no speaker: suggest a scan
+#define STARTUP_TAP_KEEP_MS     180000  // A favourite tapped early is played within this, or dropped
+#define STARTUP_GROUPING_MS     20000   // Play it anyway if the grouping is still unclear
 
 // ── Discovery: room-name probe retries (issue #182) ──────────────────────────
 // getRoomName() returns false both when network_mutex was busy (so the request
