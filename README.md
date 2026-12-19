@@ -34,6 +34,7 @@ A wall-mount or desktop remote for Sonos speakers: album art, synced lyrics, ful
 - **Complete library browsing** — every source the speaker exposes, not a fixed list. See [Music sources](#music-sources)
 - **Multi-room** — switch between Sonos zones, with live indicators showing which rooms are playing
 - **Speaker groups** — create and break groups from the panel
+- **What is on air** — the show or track playing on NTS, Worldwide FM, KEXP, WNYC, WQXR, FIP and FIP Jazz, from the station itself when its stream does not say
 - **Line-in and TV audio** — dedicated screens when a soundbar is on TV input or a device is on analogue line-in
 - **Sleep timer** — the Sleep button at the bottom of the Amber player stops the music after 15 to 90 minutes, with +15 and Turn off. It sets the speaker's own timer, so one set by voice or in the Sonos app shows on the panel too
 

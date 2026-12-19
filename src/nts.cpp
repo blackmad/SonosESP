@@ -14,6 +14,7 @@
 
 #include "nts.h"
 #include "nts_parse.h"
+#include "station.h"     // sidebandNetEnter / Leave
 #include "config.h"
 #include "ui_common.h"
 #include "ui_network_guard.h"
@@ -288,25 +289,6 @@ static void publishTrack(const NtsTrack& t) {
     portEXIT_CRITICAL(&s_lock);
 }
 
-// Same posture as fetchNow(): defer rather than wait when the link is busy.
-static bool netEnter(void) {
-    const unsigned long now = millis();
-    if (art_download_in_progress ||
-        (last_https_end_ms        && now - last_https_end_ms        < SDIO_HTTPS_COOLDOWN_MS) ||
-        (last_art_download_end_ms && now - last_art_download_end_ms < SDIO_HTTPS_COOLDOWN_MS))
-        return false;
-    if (heap_caps_get_free_size(MALLOC_CAP_DMA) < LYRICS_MIN_FREE_DMA) return false;
-    if (!sdioPreWait("NTS", SDIO_WAIT_HTTPS_COOLDOWN)) return false;
-    return network_mutex && xSemaphoreTake(network_mutex, pdMS_TO_TICKS(500)) == pdTRUE;
-}
-
-static void netLeave(void) {
-    vTaskDelay(pdMS_TO_TICKS(SDIO_HTTPS_TCP_CLOSE_MS));
-    last_network_end_ms = millis();
-    last_https_end_ms   = millis();
-    xSemaphoreGive(network_mutex);
-}
-
 // POST and parse the reply into doc. Caller holds the network.
 static int postJson(const char* url, const char* ctype, const String& body, const char* bearer,
                     JsonDocument& filter, JsonDocument& doc) {
@@ -362,7 +344,7 @@ static bool ensureToken(void) {
 }
 
 static bool fetchTrack(const char* sid) {
-    if (!netEnter()) { s_track_next_ms = millis() + NTS_BUSY_RETRY_MS; return false; }
+    if (!sidebandNetEnter("NTS")) { s_track_next_ms = millis() + NTS_BUSY_RETRY_MS; return false; }
 
     bool have_token = ensureToken();
 
@@ -398,7 +380,7 @@ static bool fetchTrack(const char* sid) {
             nts::parseIsoUtc(fl["start_time"]["timestampValue"] | "", &got.start);
         }
     }
-    netLeave();
+    sidebandNetLeave();
 
     if (sid != s_track_sid) return true;        // station changed meanwhile
     // A blank newest entry is NTS marking talk / an unidentified record; an
@@ -537,7 +519,7 @@ static bool savedStep(void) {
     if (!show[0]) { s_want_follow = s_want_bookmark = false; return false; }
     const bool want = s_want_follow || s_want_bookmark;
     if (known && !want && !s_saved_due) return false;
-    if (WiFi.status() != WL_CONNECTED || !netEnter()) return false;
+    if (WiFi.status() != WL_CONNECTED || !sidebandNetEnter("NTS")) return false;
 
     bool ok = ensureToken();
     NtsSaved st = {};
@@ -559,7 +541,7 @@ static bool savedStep(void) {
     } else if (ok) {
         s_saved_due = false;
     }
-    netLeave();
+    sidebandNetLeave();
     if (ok) {
         st.busy = s_want_follow || s_want_bookmark;
         portENTER_CRITICAL(&s_lock);

@@ -34,6 +34,7 @@
 #include "ui_icons.h"
 #include "fav_bundle.h"   // favourites + art bundled at build time
 #include "stream_key.h"
+#include "station_parse.h"   // the same station under another address
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -798,19 +799,25 @@ static void forEachFavItem(const String& didl, F fn) {
 }
 
 // The favourite holding the station that plays: the one whose <res> matches
-// the media URI, else the track URI. False when none does.
+// the media URI, else the track URI, else one for the same known station under
+// another address (FIP's bare stream, with a Radio France favourite). False when
+// none does.
 static bool favFind(const String& didl, const String& media, const String& track, int* s0, int* e0) {
     const String wantMedia = streamKey(media), wantTrack = streamKey(track);
     if (!wantMedia.length() && !wantTrack.length()) return false;
-    int ts = -1, te = -1;
+    const station::Station* wantSt = station::find(media.c_str(), track.c_str());
+    int ts = -1, te = -1, ss = -1, se = -1;
     bool hit = false;
     forEachFavItem(didl, [&](int s, int e, int rs, int re) {
         const String k = streamKey(didl.substring(rs, re));
         if (wantMedia.length() && k == wantMedia) { *s0 = s; *e0 = e; hit = true; return false; }
         if (ts < 0 && wantTrack.length() && k == wantTrack) { ts = s; te = e; }
+        if (wantSt && ss < 0 &&
+            station::find(decodeHTMLEntities(didl.substring(rs, re)).c_str()) == wantSt) { ss = s; se = e; }
         return true;
     });
     if (hit) return true;
+    if (ts < 0) { ts = ss; te = se; }
     if (ts < 0) return false;
     *s0 = ts; *e0 = te;
     return true;

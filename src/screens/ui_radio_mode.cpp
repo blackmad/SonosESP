@@ -12,6 +12,7 @@
 #include "ui_common.h"
 #include "ui_theme.h"   // the labels' geometry belongs to the active theme (#177)
 #include "nts.h"        // NTS 1/2 show info, fetched by the polling task
+#include "station.h"    // the same for KEXP, WNYC, FIP...
 
 // Track if we're currently in radio mode
 static bool is_radio_mode = false;
@@ -76,9 +77,36 @@ static void ntsModalClose(lv_event_t* e) {
     lv_obj_delete_async(m);   // we may be inside one of its own event callbacks
 }
 
+// "21:00-22:00" local, or "" without both ends.
+static void formatSlot(int64_t start, int64_t end, char* out, size_t cap) {
+    out[0] = '\0';
+    if (start <= 0 || end <= 0) return;
+    const time_t a = (time_t)start, b = (time_t)end;
+    struct tm ta, tb;
+    localtime_r(&a, &ta);
+    localtime_r(&b, &tb);
+    snprintf(out, cap, "%02d:%02d-%02d:%02d", ta.tm_hour, ta.tm_min, tb.tm_hour, tb.tm_min);
+}
+
+// Another station's show in the shape the popup draws. No aliases, so no
+// follow / bookmark buttons.
+static bool stationAsShow(NtsNowPlaying* out) {
+    static StationNowPlaying st;
+    if (!stationSnapshot(&st) || !st.show[0]) return false;
+    *out = NtsNowPlaying{};
+    strlcpy(out->title, st.show, sizeof(out->title));
+    strlcpy(out->tags, st.tags, sizeof(out->tags));
+    strlcpy(out->description, st.description, sizeof(out->description));
+    strlcpy(out->episodeUrl, st.showUrl, sizeof(out->episodeUrl));
+    formatSlot(st.start, st.end, out->slot, sizeof(out->slot));
+    return true;
+}
+
 static void ntsModalOpen(void) {
     static NtsNowPlaying nts;   // ~1KB, off the UI stack
-    if (nts_modal || !ntsSnapshot(&nts) || !nts.description[0]) return;
+    if (nts_modal) return;
+    const bool is_nts = ntsSnapshot(&nts);
+    if ((!is_nts && !stationAsShow(&nts)) || !nts.description[0]) return;
 
     // Full-screen dimmed backdrop on the top layer; tapping anywhere closes it.
     nts_modal = lv_obj_create(lv_layer_top());
@@ -196,7 +224,7 @@ static void ntsModalOpen(void) {
         lv_obj_center(code);
 
         lv_obj_t* cap = lv_label_create(col);
-        lv_label_set_text(cap, "This episode on nts.live");
+        lv_label_set_text(cap, is_nts ? "This episode on nts.live" : "More on the web");
         lv_obj_set_style_text_font(cap, &font_text_14, 0);
         lv_obj_set_style_text_color(cap, COL_TEXT2, 0);
     }
@@ -204,7 +232,7 @@ static void ntsModalOpen(void) {
 
 static void ntsDescClicked(lv_event_t* e) {
     (void)e;
-    ntsModalOpen();   // no-op unless NTS is on air with a description
+    ntsModalOpen();   // no-op unless a show with a description is on air
 }
 
 // The widget we last switched to truncate mode, and what it had before, so it
@@ -441,13 +469,39 @@ void updateRadioModeUI() {
         if (where.length()) displayArtist += displayArtist.length() ? String(" \xC2\xB7 ") + where : where;
     }
 
+    // The other stations: the track when one is named, else the show. The ON AIR
+    // card has the show (or its tags, when the show is already the title).
+    static StationNowPlaying stn;   // static: ~900 bytes, off the UI stack
+    const bool sta = !nts && stationSnapshot(&stn);
+    const bool sta_card = sta && stn.show[0] &&
+                          (stn.trackTitle[0] || stn.tags[0] || stn.description[0] || stn.end);
+    bool card_title = nts;
+    if (sta) {
+        const bool track = stn.trackTitle[0];
+        displayTitle  = track ? stn.trackTitle : stn.show;
+        displayArtist = track && stn.trackArtist[0]
+                        ? String(stn.trackArtist) + " \xC2\xB7 " + stn.station : String(stn.station);
+        if (sta_card) {
+            char slot[24], head[48];
+            formatSlot(stn.start, stn.end, slot, sizeof(slot));
+            snprintf(head, sizeof(head), slot[0] ? "ON AIR  %s" : "ON AIR", slot);
+            const char* line = track ? stn.show : stn.tags;
+            card_title = line[0] != 0;
+            setTextIfChanged(lbl_next_header, head);
+            setTextIfChanged(lbl_next_title,  line);
+            setTextIfChanged(lbl_next_artist, stn.description);
+        }
+    }
+    const bool card = nts || sta_card;
+    const bool desc = nts ? nts_now.description[0] != 0 : (sta_card && stn.description[0]);
+
     // Every tick, not latched: a theme rebuild hands us fresh widgets.
-    setHiddenIfChanged(lbl_next_header, !nts);
-    setHiddenIfChanged(lbl_next_title,  !nts);
-    setHiddenIfChanged(lbl_next_artist, !nts || !nts_now.description[0]);
-    ntsDescApply(nts && nts_now.description[0]);
+    setHiddenIfChanged(lbl_next_header, !card);
+    setHiddenIfChanged(lbl_next_title,  !card_title);
+    setHiddenIfChanged(lbl_next_artist, !desc);
+    ntsDescApply(desc);
     // Amber only (a no-op elsewhere): a QR code for the show on the shelf.
-    amberShelfQr(nts ? nts_now.showUrl : nullptr);
+    amberShelfQr(nts ? nts_now.showUrl : sta_card ? stn.showUrl : nullptr);
 
     // Update UI labels
     static String last_displayed_title = "";

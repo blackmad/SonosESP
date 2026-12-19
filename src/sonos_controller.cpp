@@ -8,6 +8,7 @@
 #include "sleep_timer.h"      // format/parse under host test (test/test_sleep_timer)
 #include "sonos_topology.h"   // parser under host test (test/test_topology)
 #include "nts.h"              // NTS 1/2 show info from nts.live
+#include "station.h"          // the same for other stations
 #include "config.h"
 #include "ui_network_guard.h"
 #include <HTTPClient.h>
@@ -1682,7 +1683,16 @@ bool SonosController::updateMediaInfo() {
     if (resp.length() == 0) return false;
 
     if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(50))) {
-        dev->mediaURI = decodeHTML(extractXML(resp, "CurrentURI"));
+        const String media = decodeHTML(extractXML(resp, "CurrentURI"));
+        if (media != dev->mediaURI) {
+            // Another station. Its metadata may carry no logo or no usable name
+            // (a bare stream has no albumArtURI), and the fields below are only
+            // written when it does - so the last station's stayed: FIP played
+            // under Concertzender's logo.
+            dev->radioStationName = "";
+            dev->radioStationArtURL = "";
+        }
+        dev->mediaURI = media;
 
         // Extract CurrentURIMetaData
         String meta = extractXML(resp, "CurrentURIMetaData");
@@ -2405,6 +2415,24 @@ void SonosController::pollingTaskFunction(void* param) {
             // Track info every cycle for instant updates when changing sources
             ctrl->updateTrackInfo();
 
+            // Rooms: a fast boot knows only the cached speaker. Ask the network
+            // task to add the rest from the topology (runAdoptRooms), at once and
+            // every ~15s until it has them all. Queues a command; no work here.
+            //
+            // By the clock and BEFORE the guards below, not on a tick number after
+            // them: they skip the rest of the cycle, tick included, after any 500.
+            // A grouped room whose coordinator we do not know answers 500 to its
+            // group volume and sleep timer every few cycles, so the one tick in 50
+            // this ran on kept being skipped - and the coordinator stayed unknown.
+            // The panel then showed that room as "Not Playing" for good.
+            if (!ctrl->roomsAdopted()) {
+                static uint32_t last_adopt_ms = 0;
+                if (last_adopt_ms == 0 || millis() - last_adopt_ms >= ADOPT_RETRY_MS) {
+                    last_adopt_ms = millis();
+                    ctrl->requestAdoptRooms();
+                }
+            }
+
             // ── Post-SOAP-1 guard ─────────────────────────────────────────────────
             // updateTrackInfo() calls onSonosUpdate() which may set pending_art_url
             // synchronously (same task). If a track just changed, skip GetTransportInfo
@@ -2517,18 +2545,15 @@ void SonosController::pollingTaskFunction(void* param) {
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
 
-            // Rooms: a fast boot knows only the cached speaker. Ask the network
-            // task to add the rest from the topology (runAdoptRooms), ~1s in and
-            // every ~15s until it has them all. Queues a command; no work here.
-            if (!ctrl->roomsAdopted() && tick % POLL_MEDIA_INFO_MODULO == 3)
-                ctrl->requestAdoptRooms();
-
             // Grouping: re-read when a room is picked and every ~30s. It was
             // read only on volume changes, so after rooms were ungrouped in the
             // Sonos app the panel kept sending a room's play/pause and showing
             // the track of its OLD group's coordinator. One ~7KB SOAP.
-            if (ctrl->topologyStale || tick % POLL_TOPOLOGY_MODULO == 7) {
+            // By the clock, so a cycle the guards above cut short only delays it.
+            static uint32_t last_topology_ms = 0;
+            if (ctrl->topologyStale || millis() - last_topology_ms >= POLL_TOPOLOGY_MS) {
                 ctrl->topologyStale = false;
+                last_topology_ms = millis();
                 ctrl->refreshGroupTopology(/*force=*/true);
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
@@ -2536,8 +2561,9 @@ void SonosController::pollingTaskFunction(void* param) {
             // Detect station change and fetch station name immediately
             if (dev->isRadioStation && dev->currentURI != previousURI) {
                 Serial.printf("[RADIO] Station changed - fetching station name immediately\n");
-                ctrl->updateMediaInfo();
-                previousURI = dev->currentURI;
+                // Only a read that worked settles it; until then this is still the
+                // last station's name and logo.
+                if (ctrl->updateMediaInfo()) previousURI = dev->currentURI;
                 vTaskDelay(pdMS_TO_TICKS(200));  // Allow network to recover after GetMediaInfo
             }
 
@@ -2547,11 +2573,13 @@ void SonosController::pollingTaskFunction(void* param) {
                 vTaskDelay(pdMS_TO_TICKS(200));
             }
 
-            // NTS 1/2: show title and artwork from nts.live (src/nts.cpp).
+            // What is on air: NTS (src/nts.cpp), or another station that
+            // publishes it (src/station.cpp). At most one request per cycle.
             // This task is the only writer of these fields, so reading them
             // here without deviceMutex is safe. Cheap unless a fetch is due.
             if (ntsPollStep(dev->isRadioStation, dev->mediaURI, dev->currentURI,
-                            dev->radioStationName, dev->currentTrack)) {
+                            dev->radioStationName, dev->currentTrack) ||
+                stationPollStep(dev->isRadioStation, dev->mediaURI, dev->currentURI)) {
                 ctrl->notifyUI(UPDATE_TRACK_INFO);
                 vTaskDelay(pdMS_TO_TICKS(200));
             }

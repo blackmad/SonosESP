@@ -316,7 +316,8 @@
 #define POLL_VOLUME_MODULO      5       // Volume every 1.5s (5 * 300ms)
 #define POLL_TRANSPORT_MODULO   10      // Transport settings every 3s
 #define POLL_QUEUE_MODULO       200     // Queue every 60s (was 100/30s — halved to reduce DMA pressure)
-#define POLL_TOPOLOGY_MODULO    100     // Group topology every ~30s (and on room select)
+#define POLL_TOPOLOGY_MS        30000   // Group topology every ~30s (and on room select)
+#define ADOPT_RETRY_MS          15000   // Until every room in the topology is known
 #define POLL_MEDIA_INFO_MODULO  50      // Radio station info every 15s
 #define POLL_BASE_INTERVAL_MS   300     // Base polling interval
 
@@ -332,6 +333,12 @@
 #define NTS_TRACK_MAX_AGE_S     (20 * 60)               // older than this: nothing identified now
 #define NTS_FIREBASE_KEY        "AIzaSyA4Qp5AvHC8Rev72-10-_DY614w_bxUCJU"   // NTS web app's public key
 #define NTS_FIRESTORE_QUERY     "https://firestore.googleapis.com/v1/projects/nts-ios-app/databases/(default)/documents:runQuery"
+
+// Other stations' now-playing (src/station.cpp). Each reply is under ~4KB.
+#define STATION_POLL_MS         (60UL * 1000UL)         // usual re-check, also after a failure
+#define STATION_POLL_MAX_MS     (5UL * 60UL * 1000UL)   // with a known end: no later than this
+#define STATION_BUSY_RETRY_MS   5000UL                  // network busy / cooling down
+#define STATION_MAX_FAILURES    5                       // then drop it and poll at a fifth the rate
 
 // Progress bar and lyric timing (include/position_estimate.h).
 //

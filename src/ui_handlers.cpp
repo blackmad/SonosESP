@@ -2316,6 +2316,13 @@ static void updateAlbumArtRequest(SonosDevice* d) {
         return;  // polling is mid-write; skip this UI tick (retries in ~200ms)
     }
 
+    // Another station was started. The track URI can change a poll or two before
+    // the media URI and the station's logo do, so uri_changed alone is too early
+    // to tell that the new station has no art.
+    static String last_media_uri = "";
+    const bool media_changed = d->isRadioStation && s_media != last_media_uri;
+    last_media_uri = s_media;
+
     // A station with no logo of its own (a favourite made from a bare stream
     // URL reports none, playing or stopped): use the favourite's art.
     if (d->isRadioStation && s_stationURL.length() == 0) s_stationURL = favoriteArtForUri(s_media, s_uri);
@@ -2451,7 +2458,8 @@ static void updateAlbumArtRequest(SonosDevice* d) {
                       (d->isRadioStation && s_stationURL.length() > 0 &&
                        s_stationURL != last_seen_station);
 
-    if (!hasArt && uri_changed) {
+    if (!hasArt && (uri_changed || media_changed)) {
+        art_abort_download = true;   // the last station's logo may still be on its way
         // Track changed but has NO art URL — clear old art and show placeholder immediately
         // (Without this, the old track's art stays on screen forever)
         Serial.println("[ART] No art URL for this track - showing placeholder");
