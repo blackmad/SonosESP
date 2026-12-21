@@ -865,7 +865,7 @@ static void toastExpire(lv_timer_t* t) {
     lv_anim_start(&a);
 }
 
-void showBriefToast(const char* msg) {
+void showBriefToast(const char* msg, uint32_t ms) {
     if (toast_box) {
         lv_anim_delete(toast_box, nullptr);
         lv_obj_set_style_opa(toast_box, LV_OPA_COVER, 0);
@@ -889,7 +889,7 @@ void showBriefToast(const char* msg) {
     }
     lv_label_set_text(toast_label, msg);
     if (toast_timer) lv_timer_delete(toast_timer);
-    toast_timer = lv_timer_create(toastExpire, 2500, nullptr);
+    toast_timer = lv_timer_create(toastExpire, ms, nullptr);
     lv_timer_set_repeat_count(toast_timer, 1);
 }
 

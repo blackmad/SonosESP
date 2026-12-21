@@ -147,7 +147,7 @@ SonosDevice* SonosController::getCurrentDevice() {
     return nullptr;
 }
 
-void SonosController::selectDevice(int index) {
+void SonosController::selectDevice(int index, bool remember) {
     if (index >= 0 && index < deviceCount) {
         currentDeviceIndex = index;
         devices[index].connected = true;
@@ -159,8 +159,32 @@ void SonosController::selectDevice(int index) {
         Serial.printf("[SONOS] Selected: %s\n", devices[index].ip.toString().c_str());
 
         // Cache the selected device for fast boot next time
-        cacheSelectedDevice();
+        if (remember) { cacheSelectedDevice(); pickSeq++; }
     }
+}
+
+String SonosController::savedRincon() {
+    return prefs.getString("cached_rincon", "");
+}
+
+int SonosController::fallbackIndex(const String& away, uint32_t tried) {
+    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(200)) != pdTRUE) return -1;
+    int best = -1, bestScore = -1;
+    String awayLead;
+    for (int i = 0; i < deviceCount; i++)
+        if (uuidEquals(devices[i].rinconID, away)) awayLead = devices[i].groupCoordinatorUUID;
+    for (int i = 0; i < deviceCount && i < 32; i++) {
+        const SonosDevice& d = devices[i];
+        if ((tried >> i) & 1 || uuidEquals(d.rinconID, away) || d.rinconID.length() == 0) continue;
+        // A follower would hand every command on to its leader; pick the leader.
+        int score = d.isGroupCoordinator ? 10 + d.groupMemberCount : 0;
+        if (d.isPlaying) score += 100;
+        if (awayLead.length() && !uuidEquals(awayLead, away) && uuidEquals(d.rinconID, awayLead))
+            score += 1000;   // where the missing room was playing
+        if (score > bestScore) { best = i; bestScore = score; }
+    }
+    xSemaphoreGive(deviceMutex);
+    return best;
 }
 
 // ============================================================================
@@ -3032,6 +3056,7 @@ bool SonosController::refreshGroupTopology(bool force, String* keep, size_t* kee
                     devices[i].groupCoordinatorUUID = coordUuid;
                     devices[i].isGroupCoordinator =
                         sonos_topology::uuidEquals(mem.ptr, mem.len, coord.ptr, coord.len);
+                    devices[i].topoSeenMs = millis() | 1;
                     matched = true;
                     break;
                 }

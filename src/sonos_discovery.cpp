@@ -817,3 +817,38 @@ bool SonosController::tryLoadCachedDevice() {
 
     return true;
 }
+
+void SonosController::appendSavedRoom() {
+    const String rincon = prefs.getString("cached_rincon", "");
+    IPAddress ip;
+    if (rincon.length() == 0 || !ip.fromString(prefs.getString("cached_ip", ""))) return;
+    if (xSemaphoreTake(deviceMutex, pdMS_TO_TICKS(200)) != pdTRUE) return;
+    bool known = false;
+    for (int i = 0; i < deviceCount; i++) known |= uuidEquals(devices[i].rinconID, rincon);
+    if (!known && deviceCount < MAX_SONOS_DEVICES) {
+        // Every field, as discoverDevices() does: the slot may hold an old occupant.
+        SonosDevice& d = devices[deviceCount];
+        d.ip = ip;
+        d.pairIP = IPAddress();
+        d.roomName = decodeHTML(prefs.getString("cached_room", ""));
+        d.rinconID = rincon;
+        d.hasLineIn = prefs.getInt("cached_linein", 0) == 1;
+        d.isPlaying = false;
+        d.volume = 50;
+        d.isMuted = false;
+        d.shuffleMode = false;
+        d.repeatMode = "NONE";
+        d.connected = false;
+        d.errorCount = 0;
+        d.currentTrackNumber = 0;
+        d.totalTracks = 0;
+        d.queueSize = 0;
+        d.groupCoordinatorUUID = "";
+        d.isGroupCoordinator = true;
+        d.groupMemberCount = 1;
+        d.topoSeenMs = 0;
+        deviceCount++;
+        Serial.printf("[SONOS] Kept '%s' in the list while it is away\n", d.roomName.c_str());
+    }
+    xSemaphoreGive(deviceMutex);
+}

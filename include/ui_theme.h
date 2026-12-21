@@ -145,7 +145,7 @@ void amberBuildOverlays(lv_obj_t* screen);
 bool amberShowQueue(void);
 bool amberShowRooms(void);
 void amberRefreshRooms(void);   // refill if open (rooms changed)
-void showBriefToast(const char* msg);  // pill at the top, gone after ~2.5s
+void showBriefToast(const char* msg, uint32_t ms = 2500);  // pill at the top, gone after ~2.5s
 void startPartyMode(void);      // queue party mode + say so on screen
 void amberHideOverlay(void);
 // NTS: a QR code for `url` on the Amber shelf (nullptr/"" hides it). Returns

@@ -103,6 +103,9 @@ struct SonosDevice {
     // polling task under deviceMutex, read lock-free by the UI: a single
     // 32-bit word, like every other scalar here. 0 means never read.
     volatile uint32_t posReadMs;
+    // millis() of the last group topology that listed this room; 0 = never.
+    // How the panel tells that a room it fell back from is on the network again.
+    volatile uint32_t topoSeenMs;
 
     // Radio station info
     bool isRadioStation;          // True if playing radio (detected by URI pattern)
@@ -147,6 +150,7 @@ private:
     volatile bool discovering = false;
     volatile bool rooms_adopted = false;   // set by runAdoptRooms() once every topology room is known
   public:
+    volatile uint32_t pickSeq = 0;         // counts rooms chosen to keep (selectDevice remember)
     volatile bool groupingKnown = false;   // a topology read has placed every room in it
     volatile bool topologyStale = true;    // polling task re-reads grouping next cycle (set on room select)
   private:
@@ -259,7 +263,17 @@ public:
     SonosDevice* getDevice(int index);
     SonosDevice* getCurrentDevice();
     SemaphoreHandle_t getDeviceMutex() { return deviceMutex; }  // CR-1: let UI snapshot device fields under the lock
-    void selectDevice(int index);
+    // remember=false: a stand-in while the saved room is away (src/room_fallback.cpp),
+    // so the next boot still starts with the room the user chose.
+    void selectDevice(int index, bool remember = true);
+    String savedRincon();             // the room chosen on the panel; NVS read
+    // A room to use while `away` is not answering: the leader of the group it was
+    // in, else of the biggest group. Skips `away` and rooms whose bit is set in
+    // `tried`. -1 if there is none.
+    int fallbackIndex(const String& away, uint32_t tried);
+    // After a scan that did not find the saved room: add it back from the boot
+    // cache, so the panel notices when it returns.
+    void appendSavedRoom();
     
     // Playback control (non-blocking, queued)
     void play();

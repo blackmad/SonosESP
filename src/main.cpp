@@ -24,6 +24,7 @@
 #include "analytics.h"
 #include "lan_ota.h"
 #include "startup_status.h"
+#include "room_fallback.h"
 #if SCREEN_SIZE == 7
 #include "../lib/jd9165_lcd/jd9165_panels.h"
 #endif
@@ -817,6 +818,45 @@ void checkWiFiReconnect() {
         Serial.println("[WIFI] Pending credentials persisted after async connect (issue #85)");
     }
 
+    // The chosen room has not answered since boot: scan the network, and let
+    // another room stand in for it (include/room_fallback.h). Not straight
+    // away, since speakers can be slow to answer after a power cut, and on the
+    // UI task because discoverDevices() keeps the screen drawn while it works.
+    static uint32_t last_standin_scan = 0;
+    if (!sonos_started && !deferred_discovery_running && millis() > 30000 &&
+        (last_standin_scan == 0 || millis() - last_standin_scan > 120000)) {
+        const String home = sonos.savedRincon();
+        if (home.length() > 0) {
+            last_standin_scan = millis();
+            Serial.println("[ROOM] Chosen room still silent - scanning for another");
+            if (sonos.discoverDevices() > 0) {
+                auto find = [&]() {
+                    for (int i = 0; i < sonos.getDeviceCount(); i++)
+                        if (SonosController::uuidEquals(sonos.getDevice(i)->rinconID, home)) return i;
+                    return -1;
+                };
+                if (find() >= 0) {
+                    // The scan found it after all, perhaps at a new address: use it.
+                    sonos.selectDevice(find());
+                    sonos.startTasks();
+                    sonos_started = true;
+                    return;
+                }
+                sonos.appendSavedRoom();   // so its return can be noticed
+                SonosDevice* h = sonos.getDevice(find());
+                const int idx = sonos.fallbackIndex(home, 0);
+                if (idx >= 0) {
+                    const String name = h ? h->roomName : String("Your room");
+                    sonos.selectDevice(idx, false);
+                    sonos.startTasks();
+                    sonos_started = true;
+                    roomFallbackBegin(home, name, idx);
+                    return;
+                }
+            }
+        }
+    }
+
     if (!sonos_started && !deferred_discovery_running) {
         // WiFi connected but Sonos not yet started (WiFi was down at boot).
         // tryLoadCachedDevice() does a blocking HTTP reachability GET (up to 5s). Running it
@@ -931,6 +971,7 @@ static void mainAppTask(void* param) {
 
         // Firmware pushed from a computer on this network (scripts/flash.sh --ota).
         lanOtaTick();
+        roomFallbackTick();
         lv_tick_inc(3);
 
         // Skip LVGL timer during OTA to prevent PSRAM access during flash writes
