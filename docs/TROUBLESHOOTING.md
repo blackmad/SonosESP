@@ -266,6 +266,8 @@ Your board reports its own chip in the serial log at boot:
 
 It's harmless: let the update finish and the device reboots normally.
 
+An update sent from a computer on the same network (`scripts/flash.sh --ota`) turns the backlight off while it writes, so there it shows as a dark screen for about a minute instead.
+
 ---
 
 ## The panel restarted on its own

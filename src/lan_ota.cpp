@@ -27,6 +27,7 @@
 #include "lyrics.h"          // shutdown flags
 #include "clock_screen.h"    // shutdown flags
 #include "ui_fonts.h"
+#include "display_driver.h"
 #include <NetworkClient.h>
 #include <NetworkUdp.h>
 #include <Update.h>
@@ -58,6 +59,7 @@ static void showStatus(const char* text) {
         s_label = lv_label_create(bg);
         lv_obj_set_style_text_color(s_label, lv_color_hex(0xFFFFFF), 0);
         lv_obj_set_style_text_font(s_label, &font_text_24, 0);
+        lv_obj_set_style_text_align(s_label, LV_TEXT_ALIGN_CENTER, 0);
     }
     lv_label_set_text(s_label, text);
     lv_obj_center(s_label);
@@ -171,9 +173,16 @@ static bool readFully(NetworkClient& c, uint8_t* buf, size_t n) {
 
 // Returns nullptr once the new image is the boot image, or what went wrong.
 static const char* receive(NetworkClient& c, const Offer& o) {
-    showStatus("Updating...");
+    // Then dark until the end. Writing flash switches off the cache the display
+    // reads its picture through, so a lit screen flickers hard for the whole
+    // minute and reads as a failing power supply; and the backlight is the
+    // biggest draw left while the radio and the flash are busy.
+    showStatus("Updating. The screen goes dark for about a minute.\nKeep the power on.");
+    const uint32_t shownAt = millis();
     if (!quietNetwork())        return "the network stayed busy";
     if (!Update.begin(o.size))  return Update.errorString();
+    while (millis() - shownAt < 4000) { esp_task_wdt_reset(); delay(50); }
+    display_set_brightness(0);
 
     static uint8_t buf[LAN_OTA_CHUNK];
     mbedtls_sha256_context sha;
@@ -190,11 +199,9 @@ static const char* receive(NetworkClient& c, const Offer& o) {
         at += n;
         if (c.write((uint8_t)'k') != 1) { err = "the connection was lost"; break; }
         const int pct = (int)((uint64_t)at * 100 / o.size);
-        if (pct / 5 != shown) {   // a redraw per 5%, not per chunk
-            shown = pct / 5;
-            char text[32];
-            snprintf(text, sizeof(text), "Updating... %d%%", pct);
-            showStatus(text);
+        if (pct / 10 != shown) {   // the log only: the screen is dark
+            shown = pct / 10;
+            Serial.printf("[LANOTA] %d%%\n", pct);
         }
     }
     uint8_t digest[32];
@@ -226,6 +233,7 @@ static void runUpdate(const Offer& o) {
 
     Serial.printf("[LANOTA] %s - restarting\n", err ? err : "Installed");
     showStatus(err ? "Update failed. Restarting..." : "Restarting...");
+    display_set_brightness(brightness_level > 0 ? brightness_level : 50);
     vTaskDelay(pdMS_TO_TICKS(err ? 2000 : 500));
     rebootNoteCause(err ? reboot_log::CAUSE_OTA_FAILED : reboot_log::CAUSE_OTA);
     ESP.restart();
