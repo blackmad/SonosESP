@@ -46,7 +46,6 @@
 // g_glass at each use; it is only ever set by the two builders.
 static bool g_glass = false;
 static void glassLayout(void);
-static int  gl_x_prev, gl_x_play, gl_x_next;   // transport columns, set by the builder
 #define GL_TILE       128                // Glass: favourite tile edge
 
 #define AP_ART        344                  // artwork column width AND art edge
@@ -90,7 +89,7 @@ static int  gl_x_prev, gl_x_play, gl_x_next;   // transport columns, set by the 
 #define AP_TIME_Y     (g_glass ? 168 : 244)
 #define AP_CTRL_Y     (g_glass ? 186 : 288)
 #define AP_CTRL_H     78
-#define AP_VOL_Y      (g_glass ? 258 : 404)   // Glass: row ends with the cover, 280
+#define AP_VOL_Y      (g_glass ? 274 : 404)   // Glass: row sits on the cover's foot, 280
 
 static lv_obj_t* g_art_box = nullptr;   // Glass: rounded, clipped frame around img_album
 static lv_obj_t* ap_shelf_fav  = nullptr;   // Glass: favourite tiles while paused
@@ -561,7 +560,10 @@ static void glassLayout(void) {
     const int32_t lh = lv_font_get_line_height(tf);
     lv_point_t sz;
     lv_text_get_size(&sz, lv_label_get_text(lbl_title), tf, 0, 0, SX(AP_RW), LV_TEXT_FLAG_NONE);
-    const int32_t th = LV_MIN(LV_MAX(sz.y, lh), 2 * lh);
+    // One line when a progress bar follows: two lines of title, the artist, the
+    // bar and its times leave no room for the play button above the volume.
+    const bool prog = slider_progress && !lv_obj_is_hidden(slider_progress);
+    const int32_t th = LV_MIN(LV_MAX(sz.y, lh), (prog ? 1 : 2) * lh);
     int32_t y = SY(AP_TITLE_Y);
     glassPlace(lbl_title, x, y);
     glassHeight(lbl_title, th);
@@ -582,8 +584,8 @@ static void glassLayout(void) {
     }
     if (lbl_album && !lv_obj_is_hidden(lbl_album)) lv_obj_set_hidden(lbl_album, true);
 
-    if (slider_progress && !lv_obj_is_hidden(slider_progress)) {
-        y += SY(18);
+    if (prog) {
+        y += SY(12);
         glassPlace(slider_progress, x, y);
         y += SY(4) + SY(6);
         glassPlace(lbl_time, x, y);
@@ -592,16 +594,27 @@ static void glassLayout(void) {
         y += SY(18);
     }
 
-    // Transport, centred between the text and the volume row.
+    // Transport, centred between the text and the volume row, and smaller when
+    // that gap is short (a track with a progress bar) rather than over the
+    // volume bar, which is where a fixed 80px disc ended up.
     const int32_t vol_top = SY(AP_VOL_Y) - SMIN(22);
-    const int32_t pd = lv_obj_get_style_height(btn_play, LV_PART_MAIN);
-    int32_t cy = (y + vol_top) / 2;
-    if (cy - pd / 2 < y + SY(4)) cy = y + SY(4) + pd / 2;
-    // x comes from the builder: lv_obj_get_x() reads 0 until LVGL's first
-    // layout pass, which put the whole row in the left corner.
-    glassPlace(btn_play, SX(gl_x_play), cy - pd / 2);
-    if (btn_prev) glassPlace(btn_prev, SX(gl_x_prev), cy - lv_obj_get_style_height(btn_prev, LV_PART_MAIN) / 2);
-    if (btn_next) glassPlace(btn_next, SX(gl_x_next), cy - lv_obj_get_style_height(btn_next, LV_PART_MAIN) / 2);
+    const int32_t room = vol_top - y - 2 * SY(6);
+    const int32_t pd = LV_MAX(SMIN(52), LV_MIN(SMIN(80), room));
+    if (lv_obj_get_style_height(btn_play, LV_PART_MAIN) != pd) {
+        lv_obj_set_size(btn_play, pd, pd);
+        lv_obj_t* ico = lv_obj_get_child(btn_play, 0);
+        if (ico) lv_obj_set_style_transform_scale(ico, 320 * pd / SMIN(80), 0);
+        if (btn_prev) lv_obj_set_size(btn_prev, pd * 3 / 4, pd * 3 / 4);
+        if (btn_next) lv_obj_set_size(btn_next, pd * 3 / 4, pd * 3 / 4);
+    }
+    const int32_t cy = (y + vol_top) / 2;
+    // The disc changes size, so its x does too: keep it on the column's centre,
+    // and the skips 30 from its edge. In pixels: pd already is.
+    const int32_t sd = pd * 3 / 4;
+    const int32_t px = SX(AP_R + AP_RW / 2) - pd / 2;
+    glassPlace(btn_play, px, cy - pd / 2);
+    if (btn_prev) glassPlace(btn_prev, px - SX(30) - sd, cy - sd / 2);
+    if (btn_next) glassPlace(btn_next, px + pd + SX(30), cy - sd / 2);
 }
 
 // ── Builder ─────────────────────────────────────────────────────────────────
@@ -1147,7 +1160,6 @@ static void buildAmberCommon() {
     const int b4 = AP_RIGHT - 44;                                           // repeat 44
     const int skip_y = g_glass ? play_y + (play_d - skip_d) / 2 : AP_CTRL_Y + 13;
     const lv_color_t fg = g_glass ? GL_WHITE : AMB_TEXT;
-    gl_x_prev = b1; gl_x_play = play_x; gl_x_next = b3;
 
     btn_shuffle = roundBtn(panel_right, AMB_IC_SHUFFLE, &font_icon_32,
                            // Muted by default: updateUI() lights it when shuffle
