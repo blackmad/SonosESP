@@ -183,9 +183,37 @@ static void playbackPositionReset(void) { s_pos.reset(); }
 // ============================================================================
 // Playback Event Handlers
 // ============================================================================
+// A tap on play/pause shows its result at once, before the speaker has been
+// asked. The command waits its turn behind whatever the network task is doing,
+// so the button used to sit unchanged for a second or more; a second tap then
+// read as "nothing happened, again", and queued the opposite command behind the
+// first: pause, then play. The guess holds for PLAY_GUESS_MS, long enough to
+// outlast a poll that read the speaker just before the command reached it, and
+// then the speaker's own answer takes over again, so a command that failed
+// shows as failed.
+#define PLAY_GUESS_MS  4000
+#define PLAY_TAP_GAP_MS 400   // a double tap is one tap
+static bool     s_play_guess = false;
+static uint32_t s_play_guess_until = 0;
+
+static bool playShown(const SonosDevice* d) {
+    if (s_play_guess_until && (int32_t)(millis() - s_play_guess_until) < 0) return s_play_guess;
+    s_play_guess_until = 0;
+    return d->isPlaying;
+}
+
 void ev_play(lv_event_t* e) {
+    static uint32_t last_tap = 0;
     SonosDevice* d = sonos.getCurrentDevice();
-    if (d) d->isPlaying ? sonos.pause() : sonos.play();
+    if (!d) return;
+    const uint32_t now = millis();
+    if (now - last_tap < PLAY_TAP_GAP_MS) return;
+    last_tap = now;
+    const bool want = !playShown(d);
+    s_play_guess = want;
+    s_play_guess_until = (now + PLAY_GUESS_MS) | 1;
+    want ? sonos.play() : sonos.pause();
+    updateUI();   // the button changes now, not at the next poll
 }
 
 // On radio (Glass theme only) the skip buttons step through the favourite
@@ -2760,10 +2788,11 @@ void updateUI() {
     refreshPlaybackPosition(d);
     updateLyricsStatus();  // Update status indicator from main thread
 
-    // Play/Pause button
-    if (d->isPlaying != ui_playing) {
+    // Play/Pause button: the speaker's state, or a tap's until it can answer.
+    const bool playing = playShown(d);
+    if (playing != ui_playing) {
         lv_obj_t* lbl = lv_obj_get_child(btn_play, 0);
-        lv_label_set_text(lbl, d->isPlaying ? MDI_PAUSE : MDI_PLAY);
+        lv_label_set_text(lbl, playing ? MDI_PAUSE : MDI_PLAY);
         // The font MUST be set here, because the text above is an MDI codepoint.
         //
         // This line was removed once on the theory that "the font is the builder's
@@ -2785,7 +2814,7 @@ void updateUI() {
         lv_obj_set_style_text_font(lbl, &lv_font_mdi_40, 0);
         lv_obj_center(lbl);  // MDI icons are optically centered — no offset needed
 
-        ui_playing = d->isPlaying;
+        ui_playing = playing;
         themeOnPlayState(ui_playing);
     }
 
