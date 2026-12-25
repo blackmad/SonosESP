@@ -50,6 +50,21 @@ static lv_obj_t* lbl_lyric_prev = nullptr;
 static lv_obj_t* lbl_lyric_current = nullptr;
 static lv_obj_t* lbl_lyric_next = nullptr;
 
+// ── Waiting for the first line ──────────────────────────────────────────────
+// A track with synced lyrics usually opens with an intro or an instrumental
+// before its first line arrives. The overlay used to hide itself for that
+// whole wait, leaving the bottom gutter empty — which read as a bug. Hold it
+// up with this placeholder instead. LV_SYMBOL_AUDIO is the FontAwesome music
+// note (U+F001) carried by every Montserrat text face, so it renders in the
+// lyric labels' own font on every theme; no icon font is needed.
+#define LYRIC_WAITING_TEXT  LV_SYMBOL_AUDIO " instrumental... " LV_SYMBOL_AUDIO
+
+// current_lyric_index sentinel for "the placeholder above is on screen".
+// Distinct from -1 (no line yet) so the text is written once per wait rather
+// than on every position tick; lyricsCurrentText() still returns "" for it,
+// since it rejects any negative index.
+#define LYRIC_INDEX_WAITING (-2)
+
 // Parse LRC timestamp "[MM:SS.CC]" → milliseconds
 static int parseLrcTime(const char* s) {
     // Expected format: [MM:SS.CC] or [MM:SS.cc]
@@ -680,9 +695,22 @@ void updateLyricsDisplay(int pos_ms) {
         }
     }
 
-    // No line yet (before first lyric)
+    // No line yet (before the first lyric): an intro or an instrumental
+    // opening. Show the placeholder rather than hiding — an empty gutter for
+    // the whole wait read as a bug. Written once per wait, not every tick:
+    // re-setting a label's text reallocates and restarts its scroll. The
+    // label itself is compared too, because a theme rebuild creates fresh
+    // empty labels while current_lyric_index survives — an index-only check
+    // would pin an empty overlay open for the rest of the wait.
     if (idx < 0) {
-        lyricsHide();
+        lyricsShow();
+        if (current_lyric_index != LYRIC_INDEX_WAITING ||
+            strcmp(lv_label_get_text(lbl_lyric_current), LYRIC_WAITING_TEXT) != 0) {
+            current_lyric_index = LYRIC_INDEX_WAITING;
+            lv_label_set_text(lbl_lyric_prev, "");
+            lv_label_set_text(lbl_lyric_current, LYRIC_WAITING_TEXT);
+            lv_label_set_text(lbl_lyric_next, "");
+        }
         return;
     }
 

@@ -20,6 +20,9 @@ extern int lyric_count;
 extern volatile bool lyrics_ready;
 extern volatile bool lyrics_fetching;
 extern volatile bool lyrics_abort_requested;  // Abort flag for rapid track changes
+// Index of the line on screen. Negative when none is: -1 before the first
+// line, and a separate sentinel while the before-first-line placeholder is
+// up (see lyrics.cpp) — so compare for change, never for a specific value.
 extern int current_lyric_index;
 
 // Initialize lyrics system (allocates PSRAM buffer)
